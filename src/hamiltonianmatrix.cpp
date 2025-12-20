@@ -932,7 +932,8 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
         {
             long endj = std::min(startj + stepSize,numberOfCols);
             futs.push_back(pool.queueWork([this,&src,&dest,startj,endj](){
-                long endJ4 = (endj/4)*4;
+                long endJ4 = ((endj-startj)/4)*4 + startj;
+                assert((endJ4-startj)%4 == 0);
                 for (long j = startj; j < endJ4; j+=4)
                 {//across
                     uint32_t jBasisStates[4];
