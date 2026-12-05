@@ -30,9 +30,8 @@ jobs:
 
       matrix:
         build_type:
-#Disable release build while there are no tests. If it builds in debug it will build in release
           - Debug
-#          - Release
+          - Release
         openmp:
           - "ON"
           - "OFF"
@@ -70,6 +69,13 @@ jobs:
             cc: /usr/bin/clang
             cxx: /usr/bin/clang++
             fc: gfortran-14
+
+        exclude:
+          # The Python bindings are not exercised by CTest, so Release only
+          # needs testing once per configuration rather than once per Python
+          # setting. Debug still builds the Python bindings.
+          - build_type: Release
+            python: "ON"
 
     runs-on: ${{ matrix.compiler.os }}
 
@@ -165,7 +171,8 @@ jobs:
 
       - name: Test Fortran bindings
         run: ./build/FortranBindingsTest
-      # For future reference
-      #   run: ctest --test-dir build --output-on-failure
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 300
 
 
