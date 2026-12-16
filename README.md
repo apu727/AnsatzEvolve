@@ -2,7 +2,7 @@
 
 [![License: MPL 2.0](https://img.shields.io/github/license/apu727/AnsatzEvolve?style=flat-square)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-Doxygen-2c3e50?style=flat-square)](https://apu727.github.io/AnsatzEvolve/)
-[![Build](https://github.com/apu727/AnsatzEvolve/actions/workflows/portability.yml/badge.svg?branch=main)](https://github.com/apu727/AnsatzEvolve/actions/workflows/portability.yml)
+[![Build](https://github.com/apu727/AnsatzEvolve/actions/workflows/test-build.yml/badge.svg?branch=main)](https://github.com/apu727/AnsatzEvolve/actions/workflows/test-build.yml)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square&logo=cplusplus&logoColor=white)](src/CMakeLists.txt)
 [![OpenMP](https://img.shields.io/badge/OpenMP-optional-6DB33F?style=flat-square)](#build)
 
@@ -23,7 +23,7 @@ The project includes a native C++17 library, a standalone executable, C, Fortran
 
 ### Requirements
 
-- CMake 3.5 or newer (CMake 3.13 or newer for the `-S`/`-B` syntax below)
+- CMake 3.5 or newer (CMake 3.13 or newer for the `-S`/`-B` syntax below, 3.15 or newer for `pip install .`)
 - A C++17-compatible compiler
 - A Fortran compiler, required by the standard CMake configuration (not needed for the Python package or with `-DANSATZEVOLVE_FORTRAN=OFF`)
 - OpenMP for threaded execution, optional and detected automatically
@@ -143,7 +143,7 @@ The bundled Fortran interface smoke test can also be run directly:
 ./build/FortranBindingsTest
 ```
 
-It exercises representative energy, gradient, Hessian, and statevector calls. Compare the reported values with the reference values in [`src/test.F90`](src/test.F90). The project currently provides this executable smoke test rather than a separate CTest suite.
+It exercises representative energy, gradient, Hessian, and statevector calls. Compare the reported values with the reference values in [`src/test.F90`](src/test.F90). The C++ test suite runs with `ctest --test-dir build`.
 
 ## Documentation and support
 
@@ -173,7 +173,6 @@ AnsatzEvolve is distributed under the [Mozilla Public License 2.0](LICENSE).
 * Condense the number of libraries down while maintaining logical separation of interface and backend and avoiding multiple compilations of the same file
 * Documentation for everything
 * Documentation for how to use the standalone executable ```cppAnsatzSynth```
-* Python Interface
 * Exposing more functionality through the fortran interface
 
 * Computation on GPUs

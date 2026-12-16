@@ -20,7 +20,7 @@ getFinalStateComplex
 getGradient_COMP
 getHessian_COMP
 ```
-See ```AnsatzSynthInferface.f90``` for documentation. See ```test.f90``` for example usage
+See ```AnsatzSynthInterface.f90``` for documentation. See ```test.F90``` for example usage
 ### C Binding
 The C API exposes the same functions as fortran. See ```AnsatzSynthInterface.cpp``` for documentation. Although this is a cpp file. ```Generated/AnsatzSynthInterface.h``` is a C header and has C linkage.
 ### C++ Binding
