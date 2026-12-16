@@ -603,6 +603,7 @@ void HamiltonianMatrix<dataType, vectorType>::constructFromSecQuant()
 template<typename dataType, typename vectorType>
 void HamiltonianMatrix<dataType, vectorType>::postProcessOperators()
 {
+    if (!m_compressor) return;
     size_t opSize = m_operators.size();
     std::vector<excOp> newOps;
     std::vector<dataType> newVals;
@@ -659,7 +660,9 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(const std::vector<dat
 }
 
 template<typename dataType, typename vectorType>
-HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(const std::string &filePath, size_t numberOfQubits, std::shared_ptr<compressor> comp)
+HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(
+    const std::string &filePath, size_t numberOfQubits, std::shared_ptr<compressor> comp, size_t maxSizeForFullConstruction
+)
 {
     if (comp)
     {
@@ -777,7 +780,7 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Matrix<vectorTy
         long numberOfRows = src.rows();
         dest.resize(numberOfRows,numberOfCols);
         dest.setZero();
-        assert(m_compressor->getCompressedSize() == (size_t)numberOfCols);
+        assert(!m_isCompressed || m_compressor->getCompressedSize() == (size_t) numberOfCols);
 
         //Ready
         // T_{ik} H_{kj}
@@ -921,7 +924,7 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
         long numberOfRows = src.rows();
         dest.resize(numberOfRows,numberOfCols);
         dest.setZero();
-        assert(m_compressor->getCompressedSize() == (size_t)numberOfCols);
+        assert(!m_isCompressed || m_compressor->getCompressedSize() == (size_t) numberOfCols);
 
         //Ready
         // T_{ik} H_{kj}
@@ -931,26 +934,27 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
         for (long startj = 0; startj < numberOfCols; startj+= stepSize)
         {
             long endj = std::min(startj + stepSize,numberOfCols);
-            futs.push_back(pool.queueWork([this,src = src.data(),dest = dest.data(),startj,endj](){
-#if defined(__AVX512F__)
-                long endJ8 = ((endj-startj)/8)*8 + startj;
-                assert((endJ8-startj)%8 == 0);
-                for (long j = startj; j < endJ8; j+=8)
-                {//across
+            futs.push_back(pool.queueWork([this, src = src.data(), dest = dest.data(), startj, endj]()
+            {
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+                long endJ8 = ((endj - startj) / 8) * 8 + startj;
+                assert((endJ8 - startj) % 8 == 0);
+                for (long j = startj; j < endJ8; j += 8)
+                { //across
                     //Do 8 JBasisStates at a time
                     uint32_t jBasisStates[8];
                     jBasisStates[0] = j;
-                    jBasisStates[1] = j+1;
-                    jBasisStates[2] = j+2;
-                    jBasisStates[3] = j+3;
-                    jBasisStates[4] = j+4;
-                    jBasisStates[5] = j+5;
-                    jBasisStates[6] = j+6;
-                    jBasisStates[7] = j+7;
+                    jBasisStates[1] = j + 1;
+                    jBasisStates[2] = j + 2;
+                    jBasisStates[3] = j + 3;
+                    jBasisStates[4] = j + 4;
+                    jBasisStates[5] = j + 5;
+                    jBasisStates[6] = j + 6;
+                    jBasisStates[7] = j + 7;
 
                     if (m_isCompressed)
                         //Find the bit strings for the JBasisStates
-                        m_compressor->deCompressIndex(jBasisStates,jBasisStates);
+                        m_compressor->deCompressIndex(jBasisStates, jBasisStates);
 
                     auto opIt = m_operators.cbegin();
                     auto valIt = m_vals.cbegin();
@@ -972,15 +976,13 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                         //Check that the bits have been destroyed, Same as checking they were 1 before
                         canDestroys = _mm256_testn_epi32_mask(destroys, BCastCreate);
                         //Check that this did something
-                        if (canDestroys == 0)
-                            badCreate = opIt->create;
+                        if (canDestroys == 0) badCreate = opIt->create;
                     }
                     //The j loop
-                    for (;valIt != valItEnd; ++valIt,++opIt)
+                    for (; valIt != valItEnd; ++valIt, ++opIt)
                     {
                         //Skip if known that it does nothing
-                        if (opIt->create == badCreate)
-                            continue;
+                        if (opIt->create == badCreate) continue;
                         badCreate = 0;
 
                         __mmask8 signs;
@@ -1008,10 +1010,9 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                         __mmask8 canCreates;
                         __m256i BCastDestroy = _mm256_set1_epi32(opIt->destroy);
                         //Check that the bits can be created
-                        canCreates =  _mm256_testn_epi32_mask(destroys, BCastDestroy);
+                        canCreates = _mm256_testn_epi32_mask(destroys, BCastDestroy);
                         //Check that this did something
-                        if (canCreates == 0)
-                            continue;
+                        if (canCreates == 0) continue;
 
                         __m256i is;
                         //Setup the signmask as a vector
@@ -1025,31 +1026,28 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
 #else
                         __m256i popCounted = explicitPopcountAVX2(JBasisStatesVec & BCastSignBitMask);
 #endif
-                        signs = _mm256_test_epi32_mask(popCounted,BCast1s);
+                        signs = _mm256_test_epi32_mask(popCounted, BCast1s);
                         __mmask8 valid = -1;
                         //Compress the indices if needed
-                        if (m_isCompressed)
-                            m_compressor->compressIndex(is,is,valid);
+                        if (m_isCompressed) m_compressor->compressIndex(is, is, valid);
                         //check that we need to do something
                         valid = valid & canCreates & canDestroys;
-                        if (valid == 0)
-                            continue;//Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
+                        if (valid == 0) continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
 
                         //Load the value vector
                         __m512d vs = _mm512_set1_pd(*valIt);
                         __m512d negZero = _mm512_set1_pd(-0.0);
                         //Negate the terms indicated by signs
-                        vs = _mm512_mask_xor_pd(vs,signs,vs,negZero);
+                        vs = _mm512_mask_xor_pd(vs, signs, vs, negZero);
 
                         //Load the dest vector for FMA
                         __m512d destVec = _mm512_loadu_pd(dest + j);
                         //Load the src vector for FMA, Mask out any invalids with negZero. (exact value doesnt matter)
-                        __m512d srcVec = _mm512_mask_i32gather_pd(negZero,valid,is,src,sizeof(double));
+                        __m512d srcVec = _mm512_mask_i32gather_pd(negZero, valid, is, src, sizeof(double));
                         //FMA, Mask means that if valid == 0 then FMA copies from destVec. i.e. does nothing
-                        destVec = _mm512_mask3_fmadd_pd(srcVec,vs,destVec,valid);
+                        destVec = _mm512_mask3_fmadd_pd(srcVec, vs, destVec, valid);
                         //Store the result. Take care of unaligned accesses potentially.
-                        _mm512_storeu_pd(dest + j,destVec);
-
+                        _mm512_storeu_pd(dest + j, destVec);
                     }
                 }
 #else
@@ -1111,20 +1109,18 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                         if (!canCreate)
                             continue;
 
-                        i  = destroy | opIt->destroy;
+                        i = destroy | opIt->destroy;
                         sign = popcount(jBasisState & opIt->signBitMask) & 1;
 
                         bool OutOfSpace = false;
-                        if (m_isCompressed)
-                            OutOfSpace = !m_compressor->compressIndex(i,i);
+                        if (m_isCompressed) OutOfSpace = !m_compressor->compressIndex(i, i);
 
                         if (m_isCompressed && OutOfSpace)
-                            continue;//Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
+                            continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
 
                         dataType v;
                         v = (sign ? -*valIt : *valIt);
                         dest[j] += src[i] * v;
-
                     }
                 }
             }));

@@ -40,14 +40,15 @@ else()
     message(WARNING "UNKNOWN COMPILER ${CMAKE_CXX_COMPILER_ID}")
 endif()
 
+set(ANSATZEVOLVE_ARCH native CACHE STRING "Target architecture passed as -march=<value> (e.g. native, x86-64-v3)")
 if (COMPILER_IS_CLANG)
     # using regular Clang TODO Test
-    set (ANSATZEVOLVE_CXX_FLAGS -Wall -Wextra -march=native -Wno-unused-parameter)
+    set (ANSATZEVOLVE_CXX_FLAGS -Wall -Wextra -march=${ANSATZEVOLVE_ARCH} -Wno-unused-parameter)
 
 elseif (COMPILER_IS_APPLECLANG)
-    set (ANSATZEVOLVE_CXX_FLAGS -Wall -Wextra -march=native -Wno-unused-parameter)
+    set (ANSATZEVOLVE_CXX_FLAGS -Wall -Wextra -march=${ANSATZEVOLVE_ARCH} -Wno-unused-parameter)
 else()
-    set (ANSATZEVOLVE_CXX_FLAGS -Wall -Wextra -march=native -Wmaybe-uninitialized -Wno-stringop-overflow)
+    set (ANSATZEVOLVE_CXX_FLAGS -Wall -Wextra -march=${ANSATZEVOLVE_ARCH} -Wmaybe-uninitialized -Wno-stringop-overflow)
 endif()
 
 if (ANSATZEVOLVE_COMPILE_PYTHON_LIBS)
