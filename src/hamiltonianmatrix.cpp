@@ -707,6 +707,172 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(
     if (!success)
         logger().log("Could not construct Hamiltonian");
 }
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+//d[0:width] += v * s[0:width]
+static inline void avx512Axpy(double *d, const double *s, double v, long width)
+{
+    const __m512d vs = _mm512_set1_pd(v);
+    long c = 0;
+    for (; c + 8 <= width; c += 8)
+        _mm512_storeu_pd(d + c, _mm512_fmadd_pd(_mm512_loadu_pd(s + c), vs, _mm512_loadu_pd(d + c)));
+    if (c < width)
+    {
+        const __mmask8 tail = (__mmask8) ((1u << (width - c)) - 1);
+        _mm512_mask_storeu_pd(d + c, tail, _mm512_fmadd_pd(_mm512_maskz_loadu_pd(tail, s + c), vs, _mm512_maskz_loadu_pd(tail, d + c)));
+    }
+}
+
+//dest += H src on the second quantised path. Rows are basis states, columns are vectors.
+//Each thread owns a contiguous range of dest rows whose boundaries are multiples of 8.
+//8 rows j..j+7 are processed together, the final block of a range with fewer than 8 rows is masked.
+template<typename dataType, typename vectorType>
+template<int W>
+void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
+    const Eigen::Map<const secQuantBlock<W>> &src, Eigen::Map<secQuantBlock<W>> &dest
+) const
+{
+    static_assert(std::is_same_v<dataType, double>, "The SIMD kernel needs a real Hamiltonian");
+    const long numberOfStates = dest.rows();
+    const long width = dest.cols();
+    assert(src.rows() == numberOfStates && src.cols() == width);
+    assert(!m_operators.empty());
+    const double *srcPtr = src.data();
+    double *destPtr = dest.data();
+
+    threadpool &pool = threadpool::getInstance(NUM_CORES);
+    //One contiguous range per thread, boundaries are multiples of 8 so only the last range has a partial SIMD block
+    const long stepSize = (((numberOfStates + (long) NUM_CORES - 1) / (long) NUM_CORES + 7) / 8) * 8;
+    std::vector<std::future<void>> futs;
+    for (long startj = 0; startj < numberOfStates; startj += stepSize)
+    {
+        long endj = std::min(startj + stepSize, numberOfStates);
+        futs.push_back(pool.queueWork([this, srcPtr, destPtr, width, startj, endj]()
+        {
+            for (long j = startj; j < endj; j += 8)
+            { //across
+                //Do 8 JBasisStates at a time. Lanes past the end of the range are masked off
+                const long remaining = endj - j;
+                const __mmask8 laneMask = remaining >= 8 ? (__mmask8) 0xFF : (__mmask8) ((1u << remaining) - 1);
+                __m256i JBasisStatesVec;
+                if (m_isCompressed)
+                    //Find the bit strings for the JBasisStates
+                    JBasisStatesVec = m_compressor->deCompressIndexes(j, laneMask);
+                else
+                    JBasisStatesVec = _mm256_add_epi32(_mm256_set1_epi32((uint32_t) j), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                //This thread owns dest rows j..j+7. For W = 1 load them once, accumulate in a register and store once
+                __m512d destVec = _mm512_setzero_pd();
+                if constexpr (W == 1) destVec = _mm512_maskz_loadu_pd(laneMask, destPtr + j);
+
+                auto opIt = m_operators.cbegin();
+                auto valIt = m_vals.cbegin();
+                const auto valItEnd = m_vals.cend();
+                uint32_t badCreate = 0;
+                uint32_t goodCreate = 0;
+
+                __m256i destroys;
+                __m256i BCastCreate = _mm256_broadcastd_epi32(_mm_loadu_si32(&opIt->create));
+
+                __mmask8 canDestroys;
+                if (valIt != valItEnd)
+                {
+                    //Yes yes these are backwards to the way it was defined however for real hamiltonians it doesnt matter because theyre Hermitian. see comments on a,b,c,d
+                    goodCreate = opIt->create;
+                    //Apply the Creation operator on the right, (Destroy)
+                    destroys = JBasisStatesVec ^ BCastCreate;
+                    //Check that the bits have been destroyed, Same as checking they were 1 before
+                    canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
+                    //Check that this did something
+                    if (canDestroys == 0) badCreate = opIt->create;
+                }
+                //The j loop
+                for (; valIt != valItEnd; ++valIt, ++opIt)
+                {
+                    //Skip if known that it does nothing
+                    if (opIt->create == badCreate) continue;
+                    badCreate = 0;
+
+                    __mmask8 signs;
+
+                    //createOp
+
+                    if (opIt->create != goodCreate)
+                    {
+                        //Broadcast the create op to the whole vector
+                        BCastCreate = _mm256_set1_epi32(opIt->create);
+                        goodCreate = opIt->create;
+                        //Apply the Creation operator on the right, (Destroy)
+                        destroys = JBasisStatesVec ^ BCastCreate;
+                        //Check that the bits have been destroyed, Same as checking they were 1 before
+                        canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
+                        //Check that this did something
+                        if (canDestroys == 0)
+                        {
+                            badCreate = opIt->create;
+                            continue;
+                        }
+                    }
+
+                    //destroyOp
+                    __mmask8 canCreates;
+                    __m256i BCastDestroy = _mm256_set1_epi32(opIt->destroy);
+                    //Check that the bits can be created
+                    canCreates = _mm256_testn_epi32_mask(destroys, BCastDestroy);
+                    //Check that this did something
+                    if (canCreates == 0) continue;
+
+                    __m256i is;
+                    //Setup the signmask as a vector
+                    __m256i BCastSignBitMask = _mm256_set1_epi32(opIt->signBitMask);
+                    //Create the bits
+                    is = destroys | BCastDestroy;
+                    __m256i BCast1s = _mm256_set1_epi32(1);
+                    //Compute the signs. bool signs =  popcount(JBasisStatesVec & signBitMask) & 1. sign = 1 => negative
+#if defined(__AVX512VPOPCNTDQ__)
+                    __m256i popCounted = _mm256_popcnt_epi32(JBasisStatesVec & BCastSignBitMask);
+#else
+                    __m256i popCounted = explicitPopcountAVX2(JBasisStatesVec & BCastSignBitMask);
+#endif
+                    signs = _mm256_test_epi32_mask(popCounted, BCast1s);
+                    //check that we need to do something. valid is the only mask used for memory accesses below
+                    __mmask8 valid = canCreates & canDestroys;
+                    //Compress the indices if needed. Only valid lanes are looked up, out of space lanes are removed from valid
+                    if (m_isCompressed) m_compressor->compressIndex(is, is, valid);
+                    if (valid == 0) continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
+
+                    __m512d negZero = _mm512_set1_pd(-0.0);
+                    if constexpr (W == 1)
+                    {
+                        //Load the value vector
+                        __m512d vs = _mm512_set1_pd(*valIt);
+                        //Negate the terms indicated by signs
+                        vs = _mm512_mask_xor_pd(vs, signs, vs, negZero);
+                        //Load the src vector for FMA, Mask out any invalids with negZero. (exact value doesnt matter)
+                        __m512d srcVec = _mm512_mask_i32gather_pd(negZero, valid, is, srcPtr, sizeof(double));
+                        //FMA, Mask means that if valid == 0 then FMA copies from destVec. i.e. does nothing
+                        destVec = _mm512_mask3_fmadd_pd(srcVec, vs, destVec, valid);
+                    }
+                    else
+                    {
+                        //dest.row(j + k) += +-v * src.row(i_k) for every valid lane k
+                        alignas(32) int32_t iArr[8];
+                        _mm256_store_si256(reinterpret_cast<__m256i *>(iArr), is);
+                        for (unsigned int lanes = valid; lanes != 0; lanes &= lanes - 1)
+                        {
+                            const int k = __builtin_ctz(lanes);
+                            const double v = ((signs >> k) & 1) ? -*valIt : *valIt;
+                            avx512Axpy(destPtr + (j + k) * width, srcPtr + (size_t) (uint32_t) iArr[k] * width, v, width);
+                        }
+                    }
+                }
+                //Store the result, only lanes inside the range. Take care of unaligned accesses potentially.
+                if constexpr (W == 1) _mm512_mask_storeu_pd(destPtr + j, laneMask, destVec);
+            }
+        }));
+    }
+    for (auto &f : futs)
+        f.wait();
+}
+#endif
 // void AVXFMA(double* destPtr,const double* srcPtr, double scalar, long numberOfRows)
 // {
 //     auto scalar4 = _mm256_broadcast_sd(&scalar);
@@ -781,6 +947,20 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Matrix<vectorTy
         dest.resize(numberOfRows,numberOfCols);
         dest.setZero();
         assert(!m_isCompressed || m_compressor->getCompressedSize() == (size_t) numberOfCols);
+        //Nothing to add without operators. The code below assumes at least one operator
+        if (m_operators.empty()) return;
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+        if constexpr (std::is_same_v<dataType, realNumType>)
+        {
+            //The ColMajor R x N matrix is a row major N x R matrix (same memory), complex values are viewed as (re, im) pairs
+            constexpr long doublesPerElement = sizeof(vectorType) / sizeof(double);
+            Eigen::Map<const secQuantBlock<Eigen::Dynamic>>
+                srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, numberOfRows * doublesPerElement);
+            Eigen::Map<secQuantBlock<Eigen::Dynamic>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, numberOfRows * doublesPerElement);
+            secQuantApplyKernel<Eigen::Dynamic>(srcMap, destMap);
+            return;
+        }
+#endif
 
         //Ready
         // T_{ik} H_{kj}
@@ -926,131 +1106,39 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
         dest.setZero();
         assert(!m_isCompressed || m_compressor->getCompressedSize() == (size_t) numberOfCols);
 
+        //Nothing to add without operators. The code below assumes at least one operator
+        if (m_operators.empty()) return;
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+        if constexpr (std::is_same_v<dataType, realNumType>)
+        {
+            //View the 1 x N row as an N x W row major matrix of doubles, complex values as (re, im) pairs
+            if constexpr (std::is_same_v<vectorType, realNumType>)
+            {
+                Eigen::Map<const secQuantBlock<1>> srcMap(src.data(), numberOfCols, 1);
+                Eigen::Map<secQuantBlock<1>> destMap(dest.data(), numberOfCols, 1);
+                secQuantApplyKernel<1>(srcMap, destMap);
+            }
+            else
+            {
+                Eigen::Map<const secQuantBlock<Eigen::Dynamic>> srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, 2);
+                Eigen::Map<secQuantBlock<Eigen::Dynamic>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, 2);
+                secQuantApplyKernel<Eigen::Dynamic>(srcMap, destMap);
+            }
+            return;
+        }
+#endif
+
         //Ready
         // T_{ik} H_{kj}
         threadpool& pool = threadpool::getInstance(NUM_CORES);
-        //One contiguous range per thread, boundaries are multiples of 8 so only the last range has a partial SIMD block
-        long stepSize = (((numberOfCols + (long) NUM_CORES - 1) / (long) NUM_CORES + 7) / 8) * 8;
+        long stepSize = std::max(numberOfCols/NUM_CORES,1ul);
         std::vector<std::future<void>> futs;
         for (long startj = 0; startj < numberOfCols; startj+= stepSize)
         {
             long endj = std::min(startj + stepSize,numberOfCols);
             futs.push_back(pool.queueWork([this, src = src.data(), dest = dest.data(), startj, endj]()
             {
-#if defined(__AVX512F__) && defined(__AVX512VL__)
-                long endJ8 = startj;
-                if constexpr (std::is_same_v<dataType, double> && std::is_same_v<vectorType, double>) // complex types use the scalar loop below
-                {
-                    endJ8 = endj; // The SIMD loop does the whole range, the final partial block is masked
-                    for (long j = startj; j < endj; j += 8)
-                    { //across
-                        //Do 8 JBasisStates at a time. Lanes past the end of the range are masked off
-                        const long remaining = endj - j;
-                        const __mmask8 laneMask = remaining >= 8 ? (__mmask8) 0xFF : (__mmask8) ((1u << remaining) - 1);
-                        __m256i JBasisStatesVec;
-                        if (m_isCompressed)
-                            //Find the bit strings for the JBasisStates
-                            JBasisStatesVec = m_compressor->deCompressIndexes(j, laneMask);
-                        else
-                            JBasisStatesVec = _mm256_add_epi32(_mm256_set1_epi32((uint32_t) j), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-                        //This thread owns dest[j:j+8], accumulate in a register (dest is zero here)
-                        __m512d destVec = _mm512_setzero_pd();
-
-                        auto opIt = m_operators.cbegin();
-                        auto valIt = m_vals.cbegin();
-                        const auto valItEnd = m_vals.cend();
-                        uint32_t badCreate = 0;
-                        uint32_t goodCreate = 0;
-
-                        __m256i destroys;
-                        __m256i BCastCreate = _mm256_broadcastd_epi32(_mm_loadu_si32(&opIt->create));
-
-                        __mmask8 canDestroys;
-                        if (valIt != valItEnd)
-                        {
-                            //Yes yes these are backwards to the way it was defined however for real hamiltonians it doesnt matter because theyre Hermitian. see comments on a,b,c,d
-                            goodCreate = opIt->create;
-                            //Apply the Creation operator on the right, (Destroy)
-                            destroys = JBasisStatesVec ^ BCastCreate;
-                            //Check that the bits have been destroyed, Same as checking they were 1 before
-                            canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
-                            //Check that this did something
-                            if (canDestroys == 0) badCreate = opIt->create;
-                        }
-                        //The j loop
-                        for (; valIt != valItEnd; ++valIt, ++opIt)
-                        {
-                            //Skip if known that it does nothing
-                            if (opIt->create == badCreate) continue;
-                            badCreate = 0;
-
-                            __mmask8 signs;
-
-                            //createOp
-
-                            if (opIt->create != goodCreate)
-                            {
-                                //Broadcast the create op to the whole vector
-                                BCastCreate = _mm256_set1_epi32(opIt->create);
-                                goodCreate = opIt->create;
-                                //Apply the Creation operator on the right, (Destroy)
-                                destroys = JBasisStatesVec ^ BCastCreate;
-                                //Check that the bits have been destroyed, Same as checking they were 1 before
-                                canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
-                                //Check that this did something
-                                if (canDestroys == 0)
-                                {
-                                    badCreate = opIt->create;
-                                    continue;
-                                }
-                            }
-
-                            //destroyOp
-                            __mmask8 canCreates;
-                            __m256i BCastDestroy = _mm256_set1_epi32(opIt->destroy);
-                            //Check that the bits can be created
-                            canCreates = _mm256_testn_epi32_mask(destroys, BCastDestroy);
-                            //Check that this did something
-                            if (canCreates == 0) continue;
-
-                            __m256i is;
-                            //Setup the signmask as a vector
-                            __m256i BCastSignBitMask = _mm256_set1_epi32(opIt->signBitMask);
-                            //Create the bits
-                            is = destroys | BCastDestroy;
-                            __m256i BCast1s = _mm256_set1_epi32(1);
-                            //Compute the signs. bool signs =  popcount(JBasisStatesVec & signBitMask) & 1. sign = 1 => negative
-#if defined(__AVX512VPOPCNTDQ__)
-                            __m256i popCounted = _mm256_popcnt_epi32(JBasisStatesVec & BCastSignBitMask);
-#else
-                            __m256i popCounted = explicitPopcountAVX2(JBasisStatesVec & BCastSignBitMask);
-#endif
-                            signs = _mm256_test_epi32_mask(popCounted, BCast1s);
-                            //check that we need to do something. valid is the only mask used for memory accesses below
-                            __mmask8 valid = canCreates & canDestroys;
-                            //Compress the indices if needed. Only valid lanes are looked up, out of space lanes are removed from valid
-                            if (m_isCompressed) m_compressor->compressIndex(is, is, valid);
-                            if (valid == 0) continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
-
-                            //Load the value vector
-                            __m512d vs = _mm512_set1_pd(*valIt);
-                            __m512d negZero = _mm512_set1_pd(-0.0);
-                            //Negate the terms indicated by signs
-                            vs = _mm512_mask_xor_pd(vs, signs, vs, negZero);
-
-                            //Load the src vector for FMA, Mask out any invalids with negZero. (exact value doesnt matter)
-                            __m512d srcVec = _mm512_mask_i32gather_pd(negZero, valid, is, src, sizeof(double));
-                            //FMA, Mask means that if valid == 0 then FMA copies from destVec. i.e. does nothing
-                            destVec = _mm512_mask3_fmadd_pd(srcVec, vs, destVec, valid);
-                        }
-                        //Store the result, only lanes inside the range. Take care of unaligned accesses potentially.
-                        _mm512_mask_storeu_pd(dest + j, laneMask, destVec);
-                    }
-                }
-#else
-                long endJ8 = startj;
-#endif
-                for (long j = endJ8; j < endj; j++)
+                for (long j = startj; j < endj; j++)
                 {//across
                     uint32_t jBasisState = j;
                     if (m_isCompressed)
