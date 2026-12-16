@@ -170,7 +170,36 @@ jobs:
 
       - name: Install and test Python package
         if: matrix.python == 'ON'
+        shell: bash
         run: |
+          # Same options and compiler as the Configure CMake step. Fortran and
+          # the Python extension are set in pyproject.toml.
+          PIP_CMAKE_ARGS=(
+            -DANSATZEVOLVE_OPENMP=${{ matrix.openmp }}
+            -DCOMPLEX_MODE=${{ matrix.complex }}
+            -DCMAKE_CXX_COMPILER=${{ matrix.compiler.cxx }}
+          )
+
+          # CMake does not automatically find Homebrew libomp with
+          # AppleClang on macOS.
+          if [[ \
+            "${{ matrix.compiler.name }}" == "AppleClang" \
+            && "${{ matrix.openmp }}" == "ON" \
+          ]]; then
+            LIBOMP_PREFIX="$(brew --prefix libomp)"
+
+            PIP_CMAKE_ARGS+=(
+              "-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include"
+              "-DOpenMP_CXX_LIB_NAMES=omp"
+              "-DOpenMP_omp_LIBRARY=${LIBOMP_PREFIX}/lib/libomp.dylib"
+            )
+          fi
+
+          # scikit-build-core splits CMAKE_ARGS like a shell, and takes the
+          # build type from SKBUILD_CMAKE_BUILD_TYPE (not from CMAKE_ARGS).
+          export CMAKE_ARGS="$(printf '%q ' "${PIP_CMAKE_ARGS[@]}")"
+          export SKBUILD_CMAKE_BUILD_TYPE=${{ matrix.build_type }}
+
           python3 -m pip install .
           cd "$RUNNER_TEMP" && python3 -c "import PyAnsatzEvolve"
           cd "$GITHUB_WORKSPACE" && pytest
