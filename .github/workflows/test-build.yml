@@ -168,4 +168,11 @@ jobs:
       # For future reference
       #   run: ctest --test-dir build --output-on-failure
 
+      - name: Install and test Python package
+        if: matrix.python == 'ON'
+        run: |
+          python3 -m pip install .
+          cd "$RUNNER_TEMP" && python3 -c "import PyAnsatzEvolve"
+          cd "$GITHUB_WORKSPACE" && pytest
+
 

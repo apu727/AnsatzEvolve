@@ -25,7 +25,7 @@ The project includes a native C++17 library, a standalone executable, C, Fortran
 
 - CMake 3.5 or newer (CMake 3.13 or newer for the `-S`/`-B` syntax below)
 - A C++17-compatible compiler
-- A Fortran compiler, required by the standard project configuration
+- A Fortran compiler, required by the standard CMake configuration (not needed for the Python package or with `-DANSATZEVOLVE_FORTRAN=OFF`)
 - OpenMP for threaded execution, optional and detected automatically
 
 Eigen 3.4.0 is bundled in [`src/third-party/`](src/third-party/). Doxygen is only needed to regenerate the documentation. Python workflows use the packages listed in [`python/requirements.txt`](python/requirements.txt), including PySCF.
@@ -53,16 +53,6 @@ cmake -S src -B build-debug \
 cmake --build build-debug --parallel 4 --target all
 ```
 
-To build the optional Python extension, install the development dependencies and provide pybind11's CMake package to CMake:
-
-```sh
-python3 -m pip install -r python/requirements-dev.txt
-cmake -S src -B build-python \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DANSATZEVOLVE_COMPILE_PYTHON_LIBS=ON
-cmake --build build-python --target all
-```
-
 This builds `cppAnsatzSynth`, the static C++ library, the C/Fortran interface library, and `FortranBindingsTest`.
 
 Useful CMake options include:
@@ -73,6 +63,7 @@ Useful CMake options include:
 | `ANSATZEVOLVE_OPENMP` | `ON` | Enable OpenMP; use `OFF` when unavailable |
 | `COMPLEX_MODE` | `OFF` | Enable complex-valued arithmetic |
 | `ANSATZEVOLVE_COMPILE_PYTHON_LIBS` | `OFF` | Build the Python extension |
+| `ANSATZEVOLVE_FORTRAN` | `ON` | Enable Fortran and build `FortranBindingsTest` |
 | `CMAKE_Fortran_COMPILER` | auto-detected | Fortran compiler used by the project |
 
 Specific targets can be selected via the ```--target <X>``` cmake option. Possible targets are:
@@ -84,9 +75,23 @@ PyAnsatzEvolve      # If configured with ANSATZEVOLVE_COMPILE_PYTHON_LIBS=ON
 FortranBindingsTest
 all
 ```
-Running ```--target install``` with the Python configuration installs both `PyAnsatzEvolve.so` and 
-`PyAnsatzEvolve.pyi` into the root directory of the repository. No further modules are installed in
-any other locations (eg `/usr/local/`).
+
+### Python package
+
+The `PyAnsatzEvolve` extension and its `PyAnsatzEvolve.pyi` stub are built and installed with pip from the repository root. No Fortran compiler is needed:
+
+```sh
+python3 -m pip install .      # regular install
+python3 -m pip install -e .   # editable install
+```
+
+Re-run the editable install after changing the C++ sources. CMake options can be passed with `CMAKE_ARGS`, e.g. `CMAKE_ARGS="-DCOMPLEX_MODE=ON" python3 -m pip install .`.
+
+Run the Python tests from the repository root (`pytest` is in [`python/requirements-dev.txt`](python/requirements-dev.txt)):
+
+```sh
+pytest
+```
 
 > [!IMPORTANT]
 > **Compiler compatibility**
