@@ -76,23 +76,25 @@ The significant jump in time from H10 to H12 when calculating the derivative is 
 
 ## Second-quantised Hamiltonian apply (AVX-512)
 
-Time for one `HamiltonianMatrix::apply` on the on-the-fly (second-quantised) path, new AVX-512 kernel versus `origin/main` at `ca8d076` built the same way (Release, GCC 15.2, `-march=native`). Machine: 16 cores of a container on an AVX-512 (F/VL/BW/DQ/VPOPCNTDQ) workstation, `OMP_NUM_THREADS=16` unless stated. Systems are `Hams/*/L1` with the S_z compressor at half filling (N = compressed dimension). H10 is forced onto the second-quantised path in both builds; H12 and H14 use it anyway. Times are medians of 3 to 11 repetitions after one warm-up. Results agree with `origin/main` to the printed checksum precision.
+Time for one `HamiltonianMatrix::apply` on the on-the-fly (second-quantised) path, new AVX-512 kernel versus `origin/main` at `ca8d076` built the same way (Release, GCC 15.2, `-march=native`). Machine: 16 cores of a container on an AVX-512 (F/VL/BW/DQ/VPOPCNTDQ) workstation, `OMP_NUM_THREADS=16` unless stated. Systems are `Hams/*/L1` with the S_z compressor at half filling (N = compressed dimension). H10 is forced onto the second-quantised path in both builds; H12 and H14 use it anyway. Times are medians after one warm-up; the matrix-matrix table uses 3 to 5 repetitions from a single session. Results agree with `origin/main` to the printed checksum precision.
 
-Matrix-vector, real vectors (W=1) and complex vectors (W=2, `COMPLEX_MODE=ON`):
+Matrix-vector, real vectors (W=1) and complex vectors (W=2, `COMPLEX_MODE=ON`). "PR #4" is the original `vectorisedHamiltonian` branch (W=1 only; it does not compile in complex mode). Entries are median (min-max) over 21 (H10), 11 (H12, 16 threads) or 5 repetitions; speed-ups are ratios of medians.
 
-| System | N | Threads | W=1 main | W=1 new | Speed-up | W=2 main | W=2 new | Speed-up |
-|---|---|---|---|---|---|---|---|---|
-|H10| 63504 | 16 | 22.8ms | 9.7ms | 2.3x | 29.4ms | 15.0ms | 2.0x |
-|H12| 853776 | 16 | 456ms | 190ms | 2.4x | 609ms | 261ms | 2.3x |
-|H12| 853776 | 1 | 6.22s | 2.53s | 2.5x | 8.63s | 3.77s | 2.3x |
-|H14| 11778624 | 16 | 14.2s | 6.44s | 2.2x | 19.9s | 10.3s | 1.9x |
+| System | N | Threads | W=1 main | W=1 PR #4 | W=1 new | new vs main | new vs PR #4 | W=2 main | W=2 new | new vs main |
+|---|---|---|---|---|---|---|---|---|---|---|
+|H10| 63504 | 16 | 27.4ms (17.3-37.5) | 12.5ms (6.6-18.5) | 12.3ms (9.3-14.8) | 2.2x | 1.0x | 29.5ms (19.9-38.4) | 15.1ms (9.9-17.4) | 2.0x |
+|H12| 853776 | 16 | 611ms (506-661) | 227ms (177-283) | 194ms (176-221) | 3.1x | 1.17x | 588ms (575-647) | 279ms (263-291) | 2.1x |
+|H12| 853776 | 1 | 6.15s (6.13-6.18) | 2.41s (2.41-2.42) | 2.52s (2.51-2.52) | 2.4x | 0.96x | 8.54s (8.15-8.65) | 3.73s (3.72-3.74) | 2.3x |
+|H14| 11778624 | 16 | 14.03s (13.93-14.08) | 6.68s (6.66-6.71) | 6.45s (6.38-6.47) | 2.2x | 1.04x | 19.27s (18.91-20.01) | 10.05s (9.98-10.14) | 1.9x |
+
+Single-threaded, the new W=1 kernel is about 4% slower than PR #4 (the ranges do not overlap). At 16 threads it is as fast or faster, probably because of the 8-aligned per-thread ranges (one range per thread instead of `NUM_CORES` ranges plus a remainder). Times at 16 threads vary between sessions, especially for small systems: H12 W=1 on `origin/main` measured 456ms in an earlier session.
 
 Matrix-matrix (`apply` on a ColMajor R x N matrix, as used by `evolveHessian` with R = unique parameters + 1, e.g. 23/28/33 for H10/H12/H14 L1 and 131/160/189 for L5). "R x vec" is R times the new matrix-vector time.
 
 | System | R | Real main | Real new | Speed-up | Real R x vec | Complex main | Complex new | Speed-up | Complex R x vec |
 |---|---|---|---|---|---|---|---|---|---|
 |H10| 8   | 30.5ms | 23.5ms | 1.3x | 78ms  | 33.0ms | 25.1ms | 1.3x | 120ms |
-|H10| 23  | 38.4ms | 25.5ms | 1.5x | 223ms | 39.8ms | 40.5ms | 0.98x | 345ms |
+|H10| 23  | 38.4ms | 25.5ms | 1.5x | 223ms | 51.2ms (37.8-53.4) | 41.5ms (29.8-43.5) | 1.2x | 345ms |
 |H10| 32  | 38.1ms | 30.4ms | 1.3x | 311ms | 50.3ms | 43.1ms | 1.2x | 480ms |
 |H10| 128 | 90.8ms | 72.7ms | 1.2x | 1.24s | 272ms  | 252ms  | 1.08x | 1.92s |
 |H10| 131 | 95.9ms | 86.4ms | 1.1x | 1.27s | 299ms  | 276ms  | 1.08x | 1.97s |
@@ -104,4 +106,4 @@ Matrix-matrix (`apply` on a ColMajor R x N matrix, as used by `evolveHessian` wi
 |H12 (1 thread)| 28 | 16.0s | 10.6s | 1.5x | 70.9s | 19.7s | 13.1s | 1.5x | 105s |
 |H14| 8   | 30.9s  | 17.4s  | 1.8x | 51.5s | 45.6s  | 26.1s  | 1.7x | 82.7s |
 
-Matrix-vector gains come from processing 8 basis states per operator with gathers and masked FMAs. For matrix-matrix the gain shrinks with R: each connected state adds a whole row of R (2R for complex) values, so large R is limited by memory traffic rather than by the matrix-element computation. Applying H to all R vectors at once remains 1.8x to 17x faster than R separate matrix-vector calls. The complex H10 R=23 case is the only one not faster than `origin/main` (about 2% slower; run-to-run variation was not measured).
+Matrix-vector gains come from processing 8 basis states per operator with gathers and masked FMAs. For matrix-matrix the gain shrinks with R: each connected state adds a whole row of R (2R for complex) values, so large R is limited by memory traffic rather than by the matrix-element computation. Applying H to all R vectors at once remains 1.8x to 17x faster than R separate matrix-vector calls. A first measurement of complex H10 R=23 gave 0.98x; repeated with 21 repetitions (shown, and a second run with medians 48.8ms vs 41.2ms) the new code is 1.2x faster, so that result was noise.
