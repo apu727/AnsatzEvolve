@@ -708,6 +708,9 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(
         logger().log("Could not construct Hamiltonian");
 }
 #if defined(__AVX512F__) && defined(__AVX512VL__)
+//Duplicate each of the 4 bits: b3b2b1b0 -> b3b3b2b2b1b1b0b0
+static constexpr __mmask8 s_expandMask4To8[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F, 0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
+
 //d[0:width] += v * s[0:width]
 static inline void avx512Axpy(double *d, const double *s, double v, long width)
 {
@@ -734,7 +737,8 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
     static_assert(std::is_same_v<dataType, double>, "The SIMD kernel needs a real Hamiltonian");
     const long numberOfStates = dest.rows();
     const long width = dest.cols();
-    assert(src.rows() == numberOfStates && src.cols() == width);
+    assert(src.rows() == dest.rows() && src.cols() == dest.cols());
+    assert((size_t) dest.rows() == m_linearSize); // the sec-quant path is only built by the file constructor, which sets m_linearSize
     assert(!m_operators.empty());
     const double *srcPtr = src.data();
     double *destPtr = dest.data();
@@ -759,9 +763,18 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                     JBasisStatesVec = m_compressor->deCompressIndexes(j, laneMask);
                 else
                     JBasisStatesVec = _mm256_add_epi32(_mm256_set1_epi32((uint32_t) j), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-                //This thread owns dest rows j..j+7. For W = 1 load them once, accumulate in a register and store once
+                //This thread owns dest rows j..j+7. For W = 1 and W = 2 load them once, accumulate in registers and store once
                 __m512d destVec = _mm512_setzero_pd();
                 if constexpr (W == 1) destVec = _mm512_maskz_loadu_pd(laneMask, destPtr + j);
+                //W = 2: rows j..j+3 are destVec (lanes (re, im) pairs), rows j+4..j+7 are destVecHi. The lane mask is expanded to 2 bits per row
+                __m512d destVecHi = _mm512_setzero_pd();
+                const __mmask8 laneMaskLo = s_expandMask4To8[laneMask & 0xF];
+                const __mmask8 laneMaskHi = s_expandMask4To8[laneMask >> 4];
+                if constexpr (W == 2)
+                {
+                    destVec = _mm512_maskz_loadu_pd(laneMaskLo, destPtr + 2 * j);
+                    destVecHi = _mm512_maskz_loadu_pd(laneMaskHi, destPtr + 2 * j + 8);
+                }
 
                 auto opIt = m_operators.cbegin();
                 auto valIt = m_vals.cbegin();
@@ -773,17 +786,15 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                 __m256i BCastCreate = _mm256_broadcastd_epi32(_mm_loadu_si32(&opIt->create));
 
                 __mmask8 canDestroys;
-                if (valIt != valItEnd)
-                {
-                    //Yes yes these are backwards to the way it was defined however for real hamiltonians it doesnt matter because theyre Hermitian. see comments on a,b,c,d
-                    goodCreate = opIt->create;
-                    //Apply the Creation operator on the right, (Destroy)
-                    destroys = JBasisStatesVec ^ BCastCreate;
-                    //Check that the bits have been destroyed, Same as checking they were 1 before
-                    canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
-                    //Check that this did something
-                    if (canDestroys == 0) badCreate = opIt->create;
-                }
+                //There is at least one operator
+                //Yes yes these are backwards to the way it was defined however for real hamiltonians it doesnt matter because theyre Hermitian. see comments on a,b,c,d
+                goodCreate = opIt->create;
+                //Apply the Creation operator on the right, (Destroy)
+                destroys = JBasisStatesVec ^ BCastCreate;
+                //Check that the bits have been destroyed, Same as checking they were 1 before
+                canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
+                //Check that this did something
+                if (canDestroys == 0) badCreate = opIt->create;
                 //The j loop
                 for (; valIt != valItEnd; ++valIt, ++opIt)
                 {
@@ -851,6 +862,30 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                         //FMA, Mask means that if valid == 0 then FMA copies from destVec. i.e. does nothing
                         destVec = _mm512_mask3_fmadd_pd(srcVec, vs, destVec, valid);
                     }
+                    else if constexpr (W == 2)
+                    {
+                        //Element offsets 2i and 2i+1 can exceed 2^31, gathers use signed indices, so use 64 bit indices
+                        const __m512i is64 = _mm512_cvtepu32_epi64(is);
+                        const __m512i reIm = _mm512_setr_epi64(0, 1, 0, 1, 0, 1, 0, 1);
+                        //(i0,i0,i1,i1,i2,i2,i3,i3) -> (2i0, 2i0+1, ...) and the same for lanes 4..7
+                        const __m512i offsLo
+                            = _mm512_or_si512(_mm512_slli_epi64(_mm512_permutexvar_epi64(_mm512_setr_epi64(0, 0, 1, 1, 2, 2, 3, 3), is64), 1), reIm);
+                        const __m512i offsHi
+                            = _mm512_or_si512(_mm512_slli_epi64(_mm512_permutexvar_epi64(_mm512_setr_epi64(4, 4, 5, 5, 6, 6, 7, 7), is64), 1), reIm);
+                        //Expand the 8 bit masks to 2 bits per lane, one 8 bit half per register
+                        const __mmask8 validLo = s_expandMask4To8[valid & 0xF];
+                        const __mmask8 validHi = s_expandMask4To8[valid >> 4];
+                        const __mmask8 signsLo = s_expandMask4To8[signs & 0xF];
+                        const __mmask8 signsHi = s_expandMask4To8[signs >> 4];
+                        const __m512d vs = _mm512_set1_pd(*valIt);
+                        const __m512d vsLo = _mm512_mask_xor_pd(vs, signsLo, vs, negZero);
+                        const __m512d vsHi = _mm512_mask_xor_pd(vs, signsHi, vs, negZero);
+                        //Masked off lanes are not loaded
+                        const __m512d srcLo = _mm512_mask_i64gather_pd(negZero, validLo, offsLo, srcPtr, sizeof(double));
+                        const __m512d srcHi = _mm512_mask_i64gather_pd(negZero, validHi, offsHi, srcPtr, sizeof(double));
+                        destVec = _mm512_mask3_fmadd_pd(srcLo, vsLo, destVec, validLo);
+                        destVecHi = _mm512_mask3_fmadd_pd(srcHi, vsHi, destVecHi, validHi);
+                    }
                     else
                     {
                         //dest.row(j + k) += +-v * src.row(i_k) for every valid lane k
@@ -866,6 +901,11 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                 }
                 //Store the result, only lanes inside the range. Take care of unaligned accesses potentially.
                 if constexpr (W == 1) _mm512_mask_storeu_pd(destPtr + j, laneMask, destVec);
+                if constexpr (W == 2)
+                {
+                    _mm512_mask_storeu_pd(destPtr + 2 * j, laneMaskLo, destVec);
+                    _mm512_mask_storeu_pd(destPtr + 2 * j + 8, laneMaskHi, destVecHi);
+                }
             }
         }));
     }
@@ -1120,9 +1160,9 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
             }
             else
             {
-                Eigen::Map<const secQuantBlock<Eigen::Dynamic>> srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, 2);
-                Eigen::Map<secQuantBlock<Eigen::Dynamic>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, 2);
-                secQuantApplyKernel<Eigen::Dynamic>(srcMap, destMap);
+                Eigen::Map<const secQuantBlock<2>> srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, 2);
+                Eigen::Map<secQuantBlock<2>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, 2);
+                secQuantApplyKernel<2>(srcMap, destMap);
             }
             return;
         }
