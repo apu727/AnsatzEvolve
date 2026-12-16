@@ -14,9 +14,13 @@ readme = "README.md"
 license = "MPL-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
+# Array results (getFinalState, getGradientComp, ...) are returned as numpy arrays.
+dependencies = ["numpy"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
+# src/CMakeLists.txt declares 3.5, which scikit-build-core does not accept as a minimum.
+cmake.version = ">=3.15"
 cmake.source-dir = "src"
 build.targets = ["PyAnsatzEvolve"]
 # Only the CMake-installed module and its .pyi go into the wheel.
