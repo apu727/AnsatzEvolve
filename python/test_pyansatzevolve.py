@@ -22,15 +22,13 @@ def test_single_excitation_energy(angle):
     # 4 qubits, initial state |0011> (index 3), one excitation moving orbital 1 to 3
     # (1-indexed), so the state is cos(angle)|0011> + sin(angle)|0110> up to sign.
     # With H = -1 on |0011> and 0 elsewhere, E = nuclearEnergy - cos(angle)^2.
-    # The matrix is sized from the largest index given, so list every 2-particle state.
-    two_particle_states = [3, 5, 6, 9, 10, 12]
-    coeffs = [-1.0 if state == 3 else 0.0 for state in two_particle_states]
     nuclear_energy = 0.5
     manager = PyAnsatzEvolve.stateAnsatzManager()
     assert manager.storeInitial(4, [3], [1.0])
     manager.storeOperators([[1, 3, 0, 0]])
     assert manager.storeParameterDependencies([(0, 1.0)])
-    assert manager.storeHamiltonian(two_particle_states, two_particle_states, coeffs)
+    # Add an element for the largest possible index pair (15) to set the size of the matrix.
+    assert manager.storeHamiltonian([3, 15], [3, 15], [-1.0, 0.0])
     assert manager.storeNuclearEnergy(nuclear_energy)
 
     energy = manager.getExpectationValue([angle])

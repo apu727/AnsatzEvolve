@@ -78,6 +78,7 @@ class stateAnsatzManager:
         \param iIndexes Row indices of non-zero Hamiltonian entries.
         \param jIndexes Column indices of non-zero Hamiltonian entries. Must match `iIndexes` in length.
         \param Coeffs Values of the non-zero Hamiltonian entries. Must match `iIndexes` in length.
+        Make sure to add an element for the largest possible index pair to set the size of the matrix.
         \return `True` on success. `False` (with a logged error) if setup is already constructed, or if the arrays are empty or mismatched in length.
         \warning Indices here are **0-indexed**, bound directly to the C++ method with no adjustment — unlike the C/Fortran interface, which subtracts 1 from Fortran-style 1-indexed input before calling into C++, this Python binding expects raw 0-indexed values directly.
         \note If this is not called, the Hamiltonian is instead loaded from the binary integral files at the run path (see storeRunPath()) during construction.
