@@ -25,3 +25,9 @@ foreach (t ${TestsToRun})
   get_filename_component (TName ${t} NAME_WE)
   add_test (NAME ${TName} COMMAND AnsatzEvolveTests ${TName})
 endforeach ()
+
+# Run the apply tests with several thread counts so the per thread ranges change
+foreach (nt 1 3 7 16)
+  add_test(NAME HamiltonianApplyTests_T${nt} COMMAND AnsatzEvolveTests HamiltonianApplyTests)
+  set_tests_properties(HamiltonianApplyTests_T${nt} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=${nt}")
+endforeach()

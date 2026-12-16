@@ -76,12 +76,19 @@ public:
         return compressPerm[index] >= 0;
     };
 #if defined(__AVX512F__) && defined(__AVX512VL__)
+    //Only the lanes set in valid are looked up. On return valid additionally excludes indexes that are out of the space
     inline void compressIndex(const __m256i indexes, __m256i &compressedIdxs, __mmask8 &valid) const
     {
-        compressedIdxs = _mm256_i32gather_epi32(compressPerm.data(), indexes, sizeof(int32_t));
+        compressedIdxs = _mm256_mmask_i32gather_epi32(_mm256_set1_epi32(-1), valid, indexes, compressPerm.data(), sizeof(int32_t));
 
-        valid = _mm256_cmpge_epi32_mask(compressedIdxs, _mm256_set1_epi32(0));
+        valid = _mm256_mask_cmpge_epi32_mask(valid, compressedIdxs, _mm256_set1_epi32(0));
     };
+    //Decompress the 8 consecutive indexes start..start+7. Lanes not in laneMask are not read and are 0
+    inline __m256i deCompressIndexes(size_t start, __mmask8 laneMask) const
+    {
+        assert(start < decompressPerm.size());
+        return _mm256_maskz_loadu_epi32(laneMask, decompressPerm.data() + start);
+    }
 #endif
 
     bool deCompressIndex(uint32_t index, uint32_t& decompressedIdx)

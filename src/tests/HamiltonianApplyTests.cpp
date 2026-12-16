@@ -9,8 +9,8 @@
  *  - compressed (SZ and number compressors) and uncompressed (nullptr compressor)
  *  - N < 8, N not a multiple of 8, N a multiple of 8, and larger 12 qubit (H6, uncompressed) and 16 qubit (H8, compressed) systems
  *  - single vectors (W = 1 real, W = 2 when numType is complex) and matrices with R = 1, 3, 17 rows
- *  - several thread chunkings (NUM_CORES is varied after the threadpool is created), so chunk
- *    boundaries and the tail of each chunk move around
+ *  - several thread counts: CMake registers this test with OMP_NUM_THREADS = 1, 3, 7, 16, so the per thread
+ *    ranges and the partial final block move around
  *
  *  Tested overloads:
  *  void apply(const Eigen::Matrix<vectorType,-1,-1,ColMajor>& src, Eigen::Matrix<vectorType,-1,-1,ColMajor>& dest) const;
@@ -24,7 +24,6 @@
 #include "hamiltonianmatrix.h"
 #include "logger.h"
 #include "operatorpool.h"
-#include "threadpool.h"
 
 #include <chrono>
 #include <cmath>
@@ -221,14 +220,8 @@ static int testSystem(const applyTestSystem &sys, std::mt19937_64 &gen)
     // The reference must not be trivial
     if (S.nonZeros() == 0) ret += 1;
 
-    const unsigned long savedCores = NUM_CORES;
     ret += testAllOverloads(Hfull, S, sys.comp, gen, sys.name + " full");
-    for (unsigned long cores : {savedCores, 3ul, 7ul})
-    {
-        NUM_CORES = cores;
-        ret += testAllOverloads(Hsq, S, sys.comp, gen, sys.name + " secQuant chunks=" + std::to_string(cores));
-    }
-    NUM_CORES = savedCores;
+    ret += testAllOverloads(Hsq, S, sys.comp, gen, sys.name + " secQuant");
     auto t1 = std::chrono::steady_clock::now();
     logger().log(sys.name + " time (ms)", (double) std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
     return ret;
@@ -237,8 +230,6 @@ static int testSystem(const applyTestSystem &sys, std::mt19937_64 &gen)
 int HamiltonianApplyTests(int argc, char **argv)
 {
     int ret = 0;
-    // Create the pool with the real thread count before NUM_CORES is varied above
-    threadpool::getInstance(NUM_CORES);
     std::mt19937_64 gen(20251216);
 
     std::vector<applyTestSystem> systems = {

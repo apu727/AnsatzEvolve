@@ -929,7 +929,8 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
         //Ready
         // T_{ik} H_{kj}
         threadpool& pool = threadpool::getInstance(NUM_CORES);
-        long stepSize = std::max(numberOfCols/NUM_CORES,1ul);
+        //One contiguous range per thread, boundaries are multiples of 8 so only the last range has a partial SIMD block
+        long stepSize = (((numberOfCols + (long) NUM_CORES - 1) / (long) NUM_CORES + 7) / 8) * 8;
         std::vector<std::future<void>> futs;
         for (long startj = 0; startj < numberOfCols; startj+= stepSize)
         {
@@ -940,24 +941,20 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                 long endJ8 = startj;
                 if constexpr (std::is_same_v<dataType, double> && std::is_same_v<vectorType, double>) // complex types use the scalar loop below
                 {
-                    endJ8 = ((endj - startj) / 8) * 8 + startj;
-                    assert((endJ8 - startj) % 8 == 0);
-                    for (long j = startj; j < endJ8; j += 8)
+                    endJ8 = endj; // The SIMD loop does the whole range, the final partial block is masked
+                    for (long j = startj; j < endj; j += 8)
                     { //across
-                        //Do 8 JBasisStates at a time
-                        uint32_t jBasisStates[8];
-                        jBasisStates[0] = j;
-                        jBasisStates[1] = j + 1;
-                        jBasisStates[2] = j + 2;
-                        jBasisStates[3] = j + 3;
-                        jBasisStates[4] = j + 4;
-                        jBasisStates[5] = j + 5;
-                        jBasisStates[6] = j + 6;
-                        jBasisStates[7] = j + 7;
-
+                        //Do 8 JBasisStates at a time. Lanes past the end of the range are masked off
+                        const long remaining = endj - j;
+                        const __mmask8 laneMask = remaining >= 8 ? (__mmask8) 0xFF : (__mmask8) ((1u << remaining) - 1);
+                        __m256i JBasisStatesVec;
                         if (m_isCompressed)
                             //Find the bit strings for the JBasisStates
-                            m_compressor->deCompressIndex(jBasisStates, jBasisStates);
+                            JBasisStatesVec = m_compressor->deCompressIndexes(j, laneMask);
+                        else
+                            JBasisStatesVec = _mm256_add_epi32(_mm256_set1_epi32((uint32_t) j), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                        //This thread owns dest[j:j+8], accumulate in a register (dest is zero here)
+                        __m512d destVec = _mm512_setzero_pd();
 
                         auto opIt = m_operators.cbegin();
                         auto valIt = m_vals.cbegin();
@@ -967,7 +964,6 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
 
                         __m256i destroys;
                         __m256i BCastCreate = _mm256_broadcastd_epi32(_mm_loadu_si32(&opIt->create));
-                        __m256i JBasisStatesVec = _mm256_loadu_epi32(jBasisStates);
 
                         __mmask8 canDestroys;
                         if (valIt != valItEnd)
@@ -977,7 +973,7 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                             //Apply the Creation operator on the right, (Destroy)
                             destroys = JBasisStatesVec ^ BCastCreate;
                             //Check that the bits have been destroyed, Same as checking they were 1 before
-                            canDestroys = _mm256_testn_epi32_mask(destroys, BCastCreate);
+                            canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
                             //Check that this did something
                             if (canDestroys == 0) badCreate = opIt->create;
                         }
@@ -1000,7 +996,7 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                                 //Apply the Creation operator on the right, (Destroy)
                                 destroys = JBasisStatesVec ^ BCastCreate;
                                 //Check that the bits have been destroyed, Same as checking they were 1 before
-                                canDestroys = _mm256_testn_epi32_mask(destroys, BCastCreate);
+                                canDestroys = _mm256_mask_testn_epi32_mask(laneMask, destroys, BCastCreate);
                                 //Check that this did something
                                 if (canDestroys == 0)
                                 {
@@ -1030,11 +1026,10 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                             __m256i popCounted = explicitPopcountAVX2(JBasisStatesVec & BCastSignBitMask);
 #endif
                             signs = _mm256_test_epi32_mask(popCounted, BCast1s);
-                            __mmask8 valid = -1;
-                            //Compress the indices if needed
+                            //check that we need to do something. valid is the only mask used for memory accesses below
+                            __mmask8 valid = canCreates & canDestroys;
+                            //Compress the indices if needed. Only valid lanes are looked up, out of space lanes are removed from valid
                             if (m_isCompressed) m_compressor->compressIndex(is, is, valid);
-                            //check that we need to do something
-                            valid = valid & canCreates & canDestroys;
                             if (valid == 0) continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
 
                             //Load the value vector
@@ -1043,15 +1038,13 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                             //Negate the terms indicated by signs
                             vs = _mm512_mask_xor_pd(vs, signs, vs, negZero);
 
-                            //Load the dest vector for FMA
-                            __m512d destVec = _mm512_loadu_pd(dest + j);
                             //Load the src vector for FMA, Mask out any invalids with negZero. (exact value doesnt matter)
                             __m512d srcVec = _mm512_mask_i32gather_pd(negZero, valid, is, src, sizeof(double));
                             //FMA, Mask means that if valid == 0 then FMA copies from destVec. i.e. does nothing
                             destVec = _mm512_mask3_fmadd_pd(srcVec, vs, destVec, valid);
-                            //Store the result. Take care of unaligned accesses potentially.
-                            _mm512_storeu_pd(dest + j, destVec);
                         }
+                        //Store the result, only lanes inside the range. Take care of unaligned accesses potentially.
+                        _mm512_mask_storeu_pd(dest + j, laneMask, destVec);
                     }
                 }
 #else
