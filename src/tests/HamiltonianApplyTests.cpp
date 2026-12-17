@@ -9,6 +9,8 @@
  *  - compressed (SZ and number compressors) and uncompressed (nullptr compressor)
  *  - N < 8, N not a multiple of 8, N a multiple of 8, and larger 12 qubit (H6, uncompressed) and 16 qubit (H8, compressed) systems
  *  - single vectors (W = 1 real, W = 2 when numType is complex) and matrices with R = 1, 3, 17 rows
+ *  - in complex mode also a complex Hamiltonian (HamiltonianMatrix<numType, numType>, scalar path) built from the same
+ *    integrals, so its elements are real but stored and applied as complex numbers
  *  - several thread counts: CMake registers this test with OMP_NUM_THREADS = 1, 3, 7, 16, so the per thread
  *    ranges and the partial final block move around
  *
@@ -129,9 +131,8 @@ static RowVec fromLinalgVector(const vector<numType> &v)
 }
 
 // Runs every overload of H on random input and compares with the reference src * S
-static int testAllOverloads(
-    const HamiltonianType &H, const SparseH &S, const std::shared_ptr<compressor> &comp, std::mt19937_64 &gen, const std::string &label
-)
+template<typename HType>
+static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_ptr<compressor> &comp, std::mt19937_64 &gen, const std::string &label)
 {
     int ret = 0;
     const long N = S.rows();
@@ -194,12 +195,13 @@ static int testAllOverloads(
     return ret;
 }
 
+template<typename HType>
 static int testSystem(const applyTestSystem &sys, std::mt19937_64 &gen)
 {
     int ret = 0;
     auto t0 = std::chrono::steady_clock::now();
-    HamiltonianType Hfull(sys.path, sys.numberOfQubits, sys.comp);
-    HamiltonianType Hsq(sys.path, sys.numberOfQubits, sys.comp, 0);
+    HType Hfull(sys.path, sys.numberOfQubits, sys.comp);
+    HType Hsq(sys.path, sys.numberOfQubits, sys.comp, 0);
     if (!Hfull.ok() || !Hsq.ok() || !Hfull.canGetSparse() || Hsq.canGetSparse())
     {
         logger().printf(
@@ -242,6 +244,14 @@ int HamiltonianApplyTests(int argc, char **argv)
         {"H6 uncompressed N=4096", H6Path, 12, nullptr},
     };
     for (auto &sys : systems)
-        ret += testSystem(sys, gen);
+        ret += testSystem<HamiltonianType>(sys, gen);
+#ifdef useComplex
+    for (auto &sys : systems)
+    {
+        applyTestSystem complexSys = sys;
+        complexSys.name = "complex H " + sys.name;
+        ret += testSystem<HamiltonianMatrix<numType, numType>>(complexSys, gen);
+    }
+#endif
     return ret > 0 ? -1 : 0;
 }
