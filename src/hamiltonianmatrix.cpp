@@ -1237,10 +1237,7 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                         i = destroy | opIt->destroy;
                         sign = popcount(jBasisState & opIt->signBitMask) & 1;
 
-                        bool OutOfSpace = false;
-                        if (m_isCompressed) OutOfSpace = !m_compressor->compressIndex(i, i);
-
-                        if (m_isCompressed && OutOfSpace)
+                        if (m_isCompressed && !m_compressor->compressIndex(i, i))
                             continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
 
                         dataType v;
