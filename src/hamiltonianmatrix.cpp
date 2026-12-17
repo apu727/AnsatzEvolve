@@ -708,24 +708,26 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(
         logger().log("Could not construct Hamiltonian");
 }
 #if defined(__AVX512F__) && defined(__AVX512VL__)
-//Duplicate each of the 4 bits: b3b2b1b0 -> b3b3b2b2b1b1b0b0
+//Lookup table to duplicate a 4 bit int to 8 bits: b3b2b1b0 -> b3b3b2b2b1b1b0b0
 static constexpr __mmask8 s_expandMask4To8[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F, 0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
 
-//d[0:width] += v * s[0:width]
-static inline void avx512Axpy(double *d, const double *s, double v, long width)
+//dest[0:width] += value * src[0:width]
+static inline void avx512Axpy(double *dest, const double *src, double value, long width)
 {
-    const __m512d vs = _mm512_set1_pd(v);
-    long c = 0;
-    for (; c + 8 <= width; c += 8)
-        _mm512_storeu_pd(d + c, _mm512_fmadd_pd(_mm512_loadu_pd(s + c), vs, _mm512_loadu_pd(d + c)));
-    if (c < width)
+    const __m512d valueVec = _mm512_set1_pd(value);
+    long col = 0;
+    for (; col + 8 <= width; col += 8)
+        _mm512_storeu_pd(dest + col, _mm512_fmadd_pd(_mm512_loadu_pd(src + col), valueVec, _mm512_loadu_pd(dest + col)));
+    if (col < width)
     {
-        const __mmask8 tail = (__mmask8) ((1u << (width - c)) - 1);
-        _mm512_mask_storeu_pd(d + c, tail, _mm512_fmadd_pd(_mm512_maskz_loadu_pd(tail, s + c), vs, _mm512_maskz_loadu_pd(tail, d + c)));
+        const __mmask8 tailMask = (__mmask8) ((1u << (width - col)) - 1);
+        _mm512_mask_storeu_pd(
+            dest + col, tailMask, _mm512_fmadd_pd(_mm512_maskz_loadu_pd(tailMask, src + col), valueVec, _mm512_maskz_loadu_pd(tailMask, dest + col))
+        );
     }
 }
 
-//dest += H src on the second quantised path. Rows are basis states, columns are vectors.
+//dest += H src on the second quantised path. Rows are basis states, columns are vectors. src and dest must not alias.
 //Each thread owns a contiguous range of dest rows whose boundaries are multiples of 8.
 //8 rows j..j+7 are processed together, the final block of a range with fewer than 8 rows is masked.
 template<typename dataType, typename vectorType>
@@ -764,10 +766,10 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                 else
                     JBasisStatesVec = _mm256_add_epi32(_mm256_set1_epi32((uint32_t) j), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
                 //This thread owns dest rows j..j+7. For W = 1 and W = 2 load them once, accumulate in registers and store once
-                __m512d destVec = _mm512_setzero_pd();
+                __m512d destVec;
                 if constexpr (W == 1) destVec = _mm512_maskz_loadu_pd(laneMask, destPtr + j);
                 //W = 2: rows j..j+3 are destVec (lanes (re, im) pairs), rows j+4..j+7 are destVecHi. The lane mask is expanded to 2 bits per row
-                __m512d destVecHi = _mm512_setzero_pd();
+                __m512d destVecHi;
                 const __mmask8 laneMaskLo = s_expandMask4To8[laneMask & 0xF];
                 const __mmask8 laneMaskHi = s_expandMask4To8[laneMask >> 4];
                 if constexpr (W == 2)
@@ -846,8 +848,12 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                     signs = _mm256_test_epi32_mask(popCounted, BCast1s);
                     //check that we need to do something. valid is the only mask used for memory accesses below
                     __mmask8 valid = canCreates & canDestroys;
-                    //Compress the indices if needed. Only valid lanes are looked up, out of space lanes are removed from valid
-                    if (m_isCompressed) m_compressor->compressIndex(is, is, valid);
+                    //Compress the indices if needed, out of space lanes are removed from valid
+                    if (m_isCompressed)
+                    {
+                        is = m_compressor->compressIndex(is);
+                        valid = _mm256_mask_cmpge_epi32_mask(valid, is, _mm256_setzero_si256());
+                    }
                     if (valid == 0) continue; //Out of the space. Probably would cancel somwhere else assuming the symmetry is a valid one
 
                     __m512d negZero = _mm512_set1_pd(-0.0);
@@ -868,6 +874,9 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                         const __m512i is64 = _mm512_cvtepu32_epi64(is);
                         const __m512i reIm = _mm512_setr_epi64(0, 1, 0, 1, 0, 1, 0, 1);
                         //(i0,i0,i1,i1,i2,i2,i3,i3) -> (2i0, 2i0+1, ...) and the same for lanes 4..7
+                        //Scalar equivalent:
+                        //for (int l = 0; l < 8; l++) offsLo[l] = 2 * is[l / 2] + (l % 2);
+                        //for (int l = 0; l < 8; l++) offsHi[l] = 2 * is[4 + l / 2] + (l % 2);
                         const __m512i offsLo
                             = _mm512_or_si512(_mm512_slli_epi64(_mm512_permutexvar_epi64(_mm512_setr_epi64(0, 0, 1, 1, 2, 2, 3, 3), is64), 1), reIm);
                         const __m512i offsHi
@@ -891,11 +900,14 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                         //dest.row(j + k) += +-v * src.row(i_k) for every valid lane k
                         alignas(32) int32_t iArr[8];
                         _mm256_store_si256(reinterpret_cast<__m256i *>(iArr), is);
-                        for (unsigned int lanes = valid; lanes != 0; lanes &= lanes - 1)
+                        //Loop over the set bits in valid, lowest first. k is the index of the lowest set bit
+                        for (unsigned int lanes = valid; lanes != 0;)
                         {
                             const int k = __builtin_ctz(lanes);
-                            const double v = ((signs >> k) & 1) ? -*valIt : *valIt;
-                            avx512Axpy(destPtr + (j + k) * width, srcPtr + (size_t) (uint32_t) iArr[k] * width, v, width);
+                            const unsigned int bit = 1u << k;
+                            lanes ^= bit; //bit is set, ctz just found it
+                            const double value = (signs & bit) ? -*valIt : *valIt;
+                            avx512Axpy(destPtr + (j + k) * width, srcPtr + (size_t) (uint32_t) iArr[k] * width, value, width);
                         }
                     }
                 }

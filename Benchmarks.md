@@ -84,10 +84,10 @@ Matrix-vector, real vectors (W=1) and complex vectors (W=2, `COMPLEX_MODE=ON`). 
 |---|---|---|---|---|---|---|---|---|---|---|
 |H10| 63504 | 16 | 27.4ms (17.3-37.5) | 12.5ms (6.6-18.5) | 12.3ms (9.3-14.8) | 2.2x | 1.0x | 29.5ms (19.9-38.4) | 15.1ms (9.9-17.4) | 2.0x |
 |H12| 853776 | 16 | 611ms (506-661) | 227ms (177-283) | 194ms (176-221) | 3.1x | 1.17x | 588ms (575-647) | 279ms (263-291) | 2.1x |
-|H12| 853776 | 1 | 6.15s (6.13-6.18) | 2.41s (2.41-2.42) | 2.52s (2.51-2.52) | 2.4x | 0.96x | 8.54s (8.15-8.65) | 3.73s (3.72-3.74) | 2.3x |
+|H12| 853776 | 1 | 6.15s (6.13-6.18) | 2.41s (2.41-2.42) | 2.37s (2.36-2.38) | 2.6x | 1.02x | 8.54s (8.15-8.65) | 3.73s (3.72-3.74) | 2.3x |
 |H14| 11778624 | 16 | 14.03s (13.93-14.08) | 6.68s (6.66-6.71) | 6.45s (6.38-6.47) | 2.2x | 1.04x | 19.27s (18.91-20.01) | 10.05s (9.98-10.14) | 1.9x |
 
-Single-threaded, the new W=1 kernel is about 4% slower than PR #4 (the ranges do not overlap). At 16 threads it is as fast or faster, probably because of the 8-aligned per-thread ranges (one range per thread instead of `NUM_CORES` ranges plus a remainder). Times at 16 threads vary between sessions, especially for small systems: H12 W=1 on `origin/main` measured 456ms in an earlier session.
+Single-threaded, an earlier version of the kernel that masked the `compressPerm` gather to the valid lanes was about 4% slower than PR #4 (2.51s); gathering all 8 lanes, as PR #4 does, gives the 2.37s shown (medians of 2363-2367ms over three interleaved rounds against PR #4's 2399-2412ms). The other W=1 rows were measured with the masked version. At 16 threads it is as fast or faster, probably because of the 8-aligned per-thread ranges (one range per thread instead of `NUM_CORES` ranges plus a remainder). Times at 16 threads vary between sessions, especially for small systems: H12 W=1 on `origin/main` measured 456ms in an earlier session.
 
 Matrix-matrix (`apply` on a ColMajor R x N matrix, as used by `evolveHessian` with R = unique parameters + 1, e.g. 23/28/33 for H10/H12/H14 L1 and 131/160/189 for L5). "R x vec" is R times the new matrix-vector time.
 
