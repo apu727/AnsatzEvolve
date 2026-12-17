@@ -19,7 +19,6 @@ dependencies = ["numpy"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
-# src/CMakeLists.txt declares 3.5, which scikit-build-core does not accept as a minimum.
 cmake.version = ">=3.15"
 cmake.source-dir = "src"
 build.targets = ["PyAnsatzEvolve"]
