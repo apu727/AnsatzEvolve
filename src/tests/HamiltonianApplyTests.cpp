@@ -11,8 +11,6 @@
  *  - single vectors (W = 1 real, W = 2 when numType is complex) and matrices with R = 1, 3, 17 rows
  *  - in complex mode also a complex Hamiltonian (HamiltonianMatrix<numType, numType>, scalar path) built from the same
  *    integrals, so its elements are real but stored and applied as complex numbers
- *  - several thread counts: CMake registers this test with OMP_NUM_THREADS = 1, 3, 7, 16, so the per thread
- *    ranges and the partial final block move around
  *
  *  Tested overloads:
  *  void apply(const Eigen::Matrix<vectorType,-1,-1,ColMajor>& src, Eigen::Matrix<vectorType,-1,-1,ColMajor>& dest) const;
@@ -34,12 +32,12 @@
 
 #ifdef useComplex
 // Same integrals as the H4 test resource, from the complex example
-static const std::string H4Path = ANSATZEVOLVE_HAMS_DIR "/H4_Complex/L1/H4";
+static const std::string H4Path = ANSATZEVOLVE_RESOURCE_DIR "/H4_Complex/L1/H4";
 #else
 static const std::string H4Path = ANSATZEVOLVE_RESOURCE_DIR "/H4/L1/H4";
 #endif
-static const std::string H6Path = ANSATZEVOLVE_HAMS_DIR "/H6/L1/H6";
-static const std::string H8Path = ANSATZEVOLVE_HAMS_DIR "/H8/L1/H8";
+static const std::string H6Path = ANSATZEVOLVE_RESOURCE_DIR "/H6/L1/H6";
+static const std::string H8Path = ANSATZEVOLVE_RESOURCE_DIR "/H8/L1/H8";
 static constexpr double relTol = 1e-12;
 
 typedef HamiltonianMatrix<realNumType, numType> HamiltonianType;
@@ -47,6 +45,7 @@ typedef Eigen::Matrix<numType, -1, -1, Eigen::ColMajor> ColMat;
 typedef Eigen::Matrix<numType, -1, -1, Eigen::RowMajor> RowMat;
 typedef Eigen::Matrix<numType, 1, -1, Eigen::RowMajor> RowVec;
 typedef Eigen::SparseMatrix<numType, Eigen::ColMajor> SparseH;
+typedef vector<numType>::EigenVector LinalgEigenVector;
 
 struct applyTestSystem
 {
@@ -83,51 +82,16 @@ static RowMat randomMatrix(std::mt19937_64 &gen, long rows, long cols)
     return m;
 }
 
-// max|found - expected| relative to max|expected|
+// max|found - expected| relative to max|expected|, non finite values in found fail
 template<typename A, typename B>
 static int expectClose(const A &expected, const B &found, const std::string &message)
 {
-    if (expected.rows() != found.rows() || expected.cols() != found.cols())
-    {
-        logger().printf(
-            "Test failed in \"HamiltonianApplyTests\" with message: %s. Shape mismatch (%ld x %ld) vs (%ld x %ld)\n", message.c_str(),
-            (long) expected.rows(), (long) expected.cols(), (long) found.rows(), (long) found.cols()
-        );
-        return 1;
-    }
-    realNumType scale = 0;
-    realNumType maxDiff = 0;
-    bool finite = true;
-    for (long i = 0; i < expected.rows(); i++)
-        for (long j = 0; j < expected.cols(); j++)
-        {
-            scale = std::max<realNumType>(scale, std::abs(expected(i, j)));
-            realNumType d = std::abs(expected(i, j) - found(i, j));
-            if (!std::isfinite(d)) finite = false;
-            maxDiff = std::max(maxDiff, d);
-        }
-    if (finite && maxDiff <= relTol * std::max<realNumType>(scale, 1e-300)) return 0;
-    logger().printf(
-        "Test failed in \"HamiltonianApplyTests\" with message: %s. max abs diff %.3e, max abs expected %.3e\n", message.c_str(), maxDiff, scale
-    );
-    return 1;
-}
-
-static vector<numType> toLinalgVector(const RowVec &v, const std::shared_ptr<compressor> &comp)
-{
-    vector<numType> ret;
-    ret.resize(v.cols(), !!comp, comp);
-    for (long i = 0; i < v.cols(); i++)
-        ret[i] = v(0, i);
-    return ret;
-}
-
-static RowVec fromLinalgVector(const vector<numType> &v)
-{
-    RowVec ret(1, v.size());
-    for (size_t i = 0; i < v.size(); i++)
-        ret(0, i) = v[i];
-    return ret;
+    if (expectEqual(expected.rows(), found.rows(), "HamiltonianApplyTests", message + " rows")) return 1;
+    if (expectEqual(expected.cols(), found.cols(), "HamiltonianApplyTests", message + " cols")) return 1;
+    const realNumType scale = std::max<realNumType>(expected.cwiseAbs().maxCoeff(), 1e-300);
+    realNumType relativeError = std::numeric_limits<realNumType>::infinity();
+    if (found.allFinite()) relativeError = (expected - found).cwiseAbs().maxCoeff() / scale;
+    return expectNear(0.0, relativeError, relTol, "HamiltonianApplyTests", message);
 }
 
 // Runs every overload of H on random input and compares with the reference src * S
@@ -150,13 +114,15 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         H.apply(srcMap, destMap);
         ret += expectClose(ref, destStorage, label + " apply(Map 1xN)");
 
-        vector<numType> srcVec = toLinalgVector(src, comp);
-        vector<numType> destVec = toLinalgVector(RowVec::Constant(1, N, nan), comp);
+        vector<numType> srcVec(src.transpose(), comp);
+        vector<numType> destVec(LinalgEigenVector::Constant(N, nan), comp);
         H.apply(srcVec, destVec);
-        ret += expectClose(ref, fromLinalgVector(destVec), label + " apply(vector, vector&)");
+        const LinalgEigenVector destEigen = destVec;
+        ret += expectClose(ref, destEigen.transpose(), label + " apply(vector, vector&)");
 
         vector<numType> retVec = H.apply(srcVec);
-        ret += expectClose(ref, fromLinalgVector(retVec), label + " apply(vector)");
+        const LinalgEigenVector retEigen = retVec;
+        ret += expectClose(ref, retEigen.transpose(), label + " apply(vector)");
     }
 
     // Matrices, rows = vectors
@@ -212,15 +178,12 @@ static int testSystem(const applyTestSystem &sys, std::mt19937_64 &gen)
         return 1;
     }
     SparseH S = Hfull.getSparse().template cast<numType>();
-    if (S.rows() != (long) Hsq.rows() || S.cols() != (long) Hsq.cols())
-    {
-        logger().printf("Test failed in \"HamiltonianApplyTests\" with message: %s size mismatch\n", sys.name.c_str());
-        return 1;
-    }
+    if (expectEqual((long) Hsq.rows(), S.rows(), "HamiltonianApplyTests", sys.name + " reference rows")) return 1;
+    if (expectEqual((long) Hsq.cols(), S.cols(), "HamiltonianApplyTests", sys.name + " reference cols")) return 1;
     logger().log(sys.name + " N", (size_t) S.rows());
 
     // The reference must not be trivial
-    if (S.nonZeros() == 0) ret += 1;
+    ret += expectNear(0l, S.nonZeros(), NotComparison(std::equal_to<>()), "HamiltonianApplyTests", sys.name + " reference has no nonzeros");
 
     ret += testAllOverloads(Hfull, S, sys.comp, gen, sys.name + " full");
     ret += testAllOverloads(Hsq, S, sys.comp, gen, sys.name + " secQuant");

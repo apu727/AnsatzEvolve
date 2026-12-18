@@ -749,14 +749,14 @@ static inline void avx512Axpy(double *dest, const double *src, double value, lon
 template<typename dataType, typename vectorType>
 template<int W>
 void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
-    const Eigen::Map<const secQuantBlock<W>> &src, Eigen::Map<secQuantBlock<W>> &dest
+    const Eigen::Map<const StateVectorsType<W>> &src, Eigen::Map<StateVectorsType<W>> &dest
 ) const
 {
     static_assert(std::is_same_v<dataType, double>, "The SIMD kernel needs a real Hamiltonian");
     const long numberOfStates = dest.rows();
     const long width = dest.cols();
     assert(src.rows() == dest.rows() && src.cols() == dest.cols());
-    assert((size_t) dest.rows() == m_linearSize); // the sec-quant path is only built by the file constructor, which sets m_linearSize
+    assert((size_t) dest.rows() == rows() && "src and dest need one row per basis state of the Hamiltonian");
     assert(!m_operators.empty());
     const double *srcPtr = src.data();
     double *destPtr = dest.data();
@@ -785,11 +785,13 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                 if constexpr (W == 1) destVec = _mm512_maskz_loadu_pd(laneMask, destPtr + j);
                 //W = 2: rows j..j+3 are destVec (lanes (re, im) pairs), rows j+4..j+7 are destVecHi
                 __m512d destVecHi;
-                //laneMaskLo/Hi: laneMask with 2 bits per row, for rows j..j+3 and j+4..j+7
-                const __mmask8 laneMaskLo = duplicate4bitsTo8[laneMask & 0xF];
-                const __mmask8 laneMaskHi = duplicate4bitsTo8[laneMask >> 4];
+                //Only used for W = 2. laneMaskLo/Hi: laneMask with 2 bits per row, for rows j..j+3 and j+4..j+7
+                __mmask8 laneMaskLo;
+                __mmask8 laneMaskHi;
                 if constexpr (W == 2)
                 {
+                    laneMaskLo = duplicate4bitsTo8[laneMask & 0xF];
+                    laneMaskHi = duplicate4bitsTo8[laneMask >> 4];
                     destVec = _mm512_maskz_loadu_pd(laneMaskLo, destPtr + 2 * j);
                     destVecHi = _mm512_maskz_loadu_pd(laneMaskHi, destPtr + 2 * j + 8);
                 }
@@ -999,14 +1001,21 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Matrix<vectorTy
         //Nothing to add without operators. The code below assumes at least one operator
         if (m_operators.empty()) return;
 #if defined(__AVX512F__) && defined(__AVX512VL__)
-        if constexpr (std::is_same_v<dataType, realNumType>)
+        if constexpr (std::is_same_v<dataType, double>)
         {
             //The ColMajor R x N matrix is a row major N x R matrix (same memory), complex values are viewed as (re, im) pairs
-            constexpr long doublesPerElement = sizeof(vectorType) / sizeof(double);
-            Eigen::Map<const secQuantBlock<Eigen::Dynamic>>
+            long doublesPerElement;
+            if constexpr (std::is_same_v<vectorType, double>)
+                doublesPerElement = 1;
+            else if constexpr (std::is_same_v<vectorType, std::complex<double>>)
+                doublesPerElement = 2;
+            else
+                static_assert(dependent_false_v<vectorType>, "The SIMD kernel needs double or std::complex<double> vectors");
+            Eigen::Map<const StateVectorsType<Eigen::Dynamic>>
                 srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, numberOfRows * doublesPerElement);
-            Eigen::Map<secQuantBlock<Eigen::Dynamic>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, numberOfRows * doublesPerElement);
-            secQuantApplyKernel<Eigen::Dynamic>(srcMap, destMap);
+            Eigen::Map<StateVectorsType<Eigen::Dynamic>>
+                destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, numberOfRows * doublesPerElement);
+            secQuantApplyKernel(srcMap, destMap);
             return;
         }
 #endif
@@ -1158,21 +1167,23 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
         //Nothing to add without operators. The code below assumes at least one operator
         if (m_operators.empty()) return;
 #if defined(__AVX512F__) && defined(__AVX512VL__)
-        if constexpr (std::is_same_v<dataType, realNumType>)
+        if constexpr (std::is_same_v<dataType, double>)
         {
             //View the 1 x N row as an N x W row major matrix of doubles, complex values as (re, im) pairs
-            if constexpr (std::is_same_v<vectorType, realNumType>)
+            if constexpr (std::is_same_v<vectorType, double>)
             {
-                Eigen::Map<const secQuantBlock<1>> srcMap(src.data(), numberOfCols, 1);
-                Eigen::Map<secQuantBlock<1>> destMap(dest.data(), numberOfCols, 1);
-                secQuantApplyKernel<1>(srcMap, destMap);
+                Eigen::Map<const StateVectorsType<1>> srcMap(src.data(), numberOfCols, 1);
+                Eigen::Map<StateVectorsType<1>> destMap(dest.data(), numberOfCols, 1);
+                secQuantApplyKernel(srcMap, destMap);
+            }
+            else if constexpr (std::is_same_v<vectorType, std::complex<double>>)
+            {
+                Eigen::Map<const StateVectorsType<2>> srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, 2);
+                Eigen::Map<StateVectorsType<2>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, 2);
+                secQuantApplyKernel(srcMap, destMap);
             }
             else
-            {
-                Eigen::Map<const secQuantBlock<2>> srcMap(reinterpret_cast<const double *>(src.data()), numberOfCols, 2);
-                Eigen::Map<secQuantBlock<2>> destMap(reinterpret_cast<double *>(dest.data()), numberOfCols, 2);
-                secQuantApplyKernel<2>(srcMap, destMap);
-            }
+                static_assert(dependent_false_v<vectorType>, "The SIMD kernel needs double or std::complex<double> vectors");
             return;
         }
 #endif
@@ -1191,9 +1202,7 @@ void HamiltonianMatrix<dataType, vectorType>::apply(const Eigen::Map<const Eigen
                 {//across
                     uint32_t jBasisState = j;
                     if (m_isCompressed)
-                    {
                         m_compressor->deCompressIndex(jBasisState,jBasisState);
-                    }
 
                     auto opIt = m_operators.cbegin();
                     auto valIt = m_vals.cbegin();

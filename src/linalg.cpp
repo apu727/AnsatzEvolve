@@ -429,8 +429,10 @@ Matrix<dataType>& Matrix<dataType>::prod(const Matrix &other)
 }
 
 template<typename dataType>
-vector<dataType>::vector(const EigenVector &vec):Matrix<dataType>(1,vec.rows())
+vector<dataType>::vector(const EigenVector &vec, std::shared_ptr<compressor> comp)
+    : Matrix<dataType>(1, vec.rows())
 {
+    if (comp) resize(vec.rows(), true, comp);
     for (size_t i = 0; i < size(); i++)
     {
         (*this)[i] = vec(i);

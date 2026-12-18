@@ -34,12 +34,13 @@ private:
     std::vector<dataType> m_vals;
     void constructFromSecQuant();
     void postProcessOperators();
-    //N x W row major block of doubles: rows are basis states, columns are vectors. A column vector must be ColMajor in Eigen (same memory)
+    //W statevectors as stored, viewed as doubles: N x W row major, rows are basis states, complex values are (re, im) pairs
+    //A single column must be ColMajor in Eigen (same memory)
     template<int W>
-    using secQuantBlock = Eigen::Matrix<double, Eigen::Dynamic, W, W == 1 ? Eigen::ColMajor : Eigen::RowMajor>;
+    using StateVectorsType = Eigen::Matrix<double, Eigen::Dynamic, W, W == 1 ? Eigen::ColMajor : Eigen::RowMajor>;
     //dest += H src on the second quantised path, real Hamiltonians and AVX512 only. W = 1, 2 or Eigen::Dynamic. Needs at least one operator
     template<int W>
-    void secQuantApplyKernel(const Eigen::Map<const secQuantBlock<W>> &src, Eigen::Map<secQuantBlock<W>> &dest) const;
+    void secQuantApplyKernel(const Eigen::Map<const StateVectorsType<W>> &src, Eigen::Map<StateVectorsType<W>> &dest) const;
 
     std::shared_ptr<compressor> m_compressor = nullptr;
     bool m_isCompressed = false;

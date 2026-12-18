@@ -415,7 +415,7 @@ public:
     typedef Eigen::Vector<dataType,Eigen::Dynamic> EigenVector;
     vector():vector(0){}
     vector(int size):Matrix<dataType>(1,size){}
-    vector(const EigenVector& vec);
+    vector(const EigenVector &vec, std::shared_ptr<compressor> comp = nullptr);
     vector(const std::vector<dataType>& data);
 
     vector(const Matrix<dataType>& other) = delete;
