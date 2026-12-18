@@ -58,16 +58,6 @@ static RowMat randomMatrix(std::mt19937_64 &gen, long rows, long cols)
     return m;
 }
 
-// max|expected - found| relative to max|expected|. Infinite for a shape mismatch or non finite values in found
-template<typename A, typename B>
-static realNumType relativeMaxDifference(const A &expected, const B &found)
-{
-    if (expected.rows() != found.rows() || expected.cols() != found.cols()) return std::numeric_limits<realNumType>::infinity();
-    if (!found.allFinite()) return std::numeric_limits<realNumType>::infinity();
-    const realNumType scale = std::max<realNumType>(expected.cwiseAbs().maxCoeff(), 1e-300);
-    return (expected - found).cwiseAbs().maxCoeff() / scale;
-}
-
 // Runs every overload of H on random input and compares with the reference src * S
 template<typename HType>
 static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_ptr<compressor> &comp, std::mt19937_64 &gen, const std::string &label)
