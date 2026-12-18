@@ -72,11 +72,14 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         RowVec ref = src * S;
 
         // Map overload, dest pre-filled with NaN to check it is overwritten
-        RowVec destStorage = RowVec::Constant(1, N, nan);
-        Eigen::Map<const RowVec, Eigen::Aligned32> srcMap(src.data(), 1, N);
-        Eigen::Map<RowVec, Eigen::Aligned32> destMap(destStorage.data(), 1, N);
+        // Eigen only guarantees 16 byte alignment on some platforms, so map Matrix storage
+        RowVec nanVec = RowVec::Constant(1, N, nan);
+        Matrix<numType> srcStorage(src.data(), 1, N);
+        Matrix<numType> destStorage(nanVec.data(), 1, N);
+        Eigen::Map<const RowVec, Eigen::Aligned32> srcMap(&srcStorage.at(0, 0), 1, N);
+        Eigen::Map<RowVec, Eigen::Aligned32> destMap(&destStorage.at(0, 0), 1, N);
         H.apply(srcMap, destMap);
-        ret += expectNear(0.0, relativeMaxDifference(ref, destStorage), relTol, __PRETTY_FUNCTION__, label + " apply(Map 1xN)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, destMap), relTol, __PRETTY_FUNCTION__, label + " apply(Map 1xN)");
 
         vector<numType> srcVec(src.transpose(), comp);
         vector<numType> destVec(LinalgEigenVector::Constant(N, nan), comp);
@@ -101,11 +104,14 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         H.apply(srcC, destC);
         ret += expectNear(0.0, relativeMaxDifference(ref, destC), relTol, __PRETTY_FUNCTION__, rLabel + " apply(ColMajor)");
 
-        RowMat destR = RowMat::Constant(R, N, nan);
-        Eigen::Map<const RowMat, Eigen::Aligned32> srcMap(src.data(), R, N);
-        Eigen::Map<RowMat, Eigen::Aligned32> destMap(destR.data(), R, N);
+        // Eigen only guarantees 16 byte alignment on some platforms, so map Matrix storage
+        RowMat nanMat = RowMat::Constant(R, N, nan);
+        Matrix<numType> srcStorage(src.data(), R, N);
+        Matrix<numType> destStorage(nanMat.data(), R, N);
+        Eigen::Map<const RowMat, Eigen::Aligned32> srcMap(&srcStorage.at(0, 0), R, N);
+        Eigen::Map<RowMat, Eigen::Aligned32> destMap(&destStorage.at(0, 0), R, N);
         H.apply(srcMap, destMap);
-        ret += expectNear(0.0, relativeMaxDifference(ref, destR), relTol, __PRETTY_FUNCTION__, rLabel + " apply(RowMajor Map)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, destMap), relTol, __PRETTY_FUNCTION__, rLabel + " apply(RowMajor Map)");
 
         // With the optional left compression matrix: dest = (compress * src) * H
         const long RC = R + 2;
@@ -117,10 +123,11 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         Eigen::SparseMatrix<realNumType, Eigen::RowMajor> compress(RC, R);
         compress.setFromTriplets(trips.begin(), trips.end());
         RowMat refC = (compress.cast<numType>() * src) * S;
-        RowMat destRC = RowMat::Constant(RC, N, nan);
-        Eigen::Map<RowMat, Eigen::Aligned32> destMapC(destRC.data(), RC, N);
+        RowMat nanMatC = RowMat::Constant(RC, N, nan);
+        Matrix<numType> destStorageC(nanMatC.data(), RC, N);
+        Eigen::Map<RowMat, Eigen::Aligned32> destMapC(&destStorageC.at(0, 0), RC, N);
         H.apply(srcMap, destMapC, &compress);
-        ret += expectNear(0.0, relativeMaxDifference(refC, destRC), relTol, __PRETTY_FUNCTION__, rLabel + " apply(RowMajor Map, compress)");
+        ret += expectNear(0.0, relativeMaxDifference(refC, destMapC), relTol, __PRETTY_FUNCTION__, rLabel + " apply(RowMajor Map, compress)");
     }
     return ret;
 }
