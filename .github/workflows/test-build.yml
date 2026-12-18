@@ -33,8 +33,8 @@ jobs:
 #Disable release build while there are no tests. If it builds in debug it will build in release
           - Debug
 #          - Release
-        # Builds with everything on cover the off paths well enough. macOS
-        # usually has no OpenMP, so it builds without.
+        # Builds with everything on cover the off paths well enough, plus one
+        # real mode build below. macOS usually has no OpenMP, so it builds without.
         complex:
           - "ON"
         python:
@@ -71,6 +71,19 @@ jobs:
             cxx: /usr/bin/clang++
             fc: gfortran-14
             openmp: "OFF"
+
+        include:
+          # Ubuntu: GNU in real mode, so the non complex code paths still build
+          - build_type: Debug
+            complex: "OFF"
+            python: "ON"
+            compiler:
+              name: GNU
+              os: ubuntu-24.04
+              cc: gcc-14
+              cxx: g++-14
+              fc: gfortran-14
+              openmp: "ON"
 
     runs-on: ${{ matrix.compiler.os }}
 
