@@ -430,7 +430,8 @@ void baseAnsatz::getHessianAndDerivative(std::shared_ptr<HamiltonianMatrix<realN
             {
                 //Have to do magic trickery to avoid an 8x slowdown, With this its only 4x slower. There are only 2x as many flops so im not sure why? If the conjugate is one flop (its not quite) then 3x flops?
                 //https://en.cppreference.com/w/cpp/numeric/complex.html This is well defined
-                Eigen::Map<Eigen::Matrix<realNumType,-1,-1,Eigen::RowMajor>,Eigen::Aligned32>matMapRReal((realNumType*)matMapR_Comp.data(),matMapR_Comp.rows(),matMapR_Comp.cols()*2);
+                // Not Aligned32: Eigen only guarantees 16 byte alignment on some platforms
+                Eigen::Map<Eigen::Matrix<realNumType,-1,-1,Eigen::RowMajor>>matMapRReal((realNumType*)matMapR_Comp.data(),matMapR_Comp.rows(),matMapR_Comp.cols()*2);
                 Eigen::Matrix<numType,-1,-1,Eigen::RowMajor> HPsiDerivR = HPsiDerivC;
 
                 Eigen::Map<Eigen::Matrix<realNumType,-1,-1,Eigen::RowMajor>>HPsiDerivRReal((realNumType*)HPsiDerivR.data(),HPsiDerivR.rows(),HPsiDerivR.cols()*2);
