@@ -2,7 +2,7 @@
 
 [![License: MPL 2.0](https://img.shields.io/github/license/apu727/AnsatzEvolve?style=flat-square)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-Doxygen-2c3e50?style=flat-square)](https://apu727.github.io/AnsatzEvolve/)
-[![Build](https://github.com/apu727/AnsatzEvolve/actions/workflows/portability.yml/badge.svg?branch=main)](https://github.com/apu727/AnsatzEvolve/actions/workflows/portability.yml)
+[![Build](https://github.com/apu727/AnsatzEvolve/actions/workflows/test-build.yml/badge.svg?branch=main)](https://github.com/apu727/AnsatzEvolve/actions/workflows/test-build.yml)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square&logo=cplusplus&logoColor=white)](src/CMakeLists.txt)
 [![OpenMP](https://img.shields.io/badge/OpenMP-optional-6DB33F?style=flat-square)](#build)
 
@@ -23,9 +23,9 @@ The project includes a native C++17 library, a standalone executable, C, Fortran
 
 ### Requirements
 
-- CMake 3.5 or newer (CMake 3.13 or newer for the `-S`/`-B` syntax below)
+- CMake 3.5 or newer (CMake 3.13 or newer for the `-S`/`-B` syntax below, 3.15 or newer for `pip install .`)
 - A C++17-compatible compiler
-- A Fortran compiler, required by the standard project configuration
+- A Fortran compiler, required by the standard CMake configuration (not needed for the Python package or with `-DANSATZEVOLVE_FORTRAN=OFF`)
 - OpenMP for threaded execution, optional and detected automatically
 
 Eigen 3.4.0 is bundled in [`src/third-party/`](src/third-party/). Doxygen is only needed to regenerate the documentation. Python workflows use the packages listed in [`python/requirements.txt`](python/requirements.txt), including PySCF.
@@ -53,16 +53,6 @@ cmake -S src -B build-debug \
 cmake --build build-debug --parallel 4 --target all
 ```
 
-To build the optional Python extension, install the development dependencies and provide pybind11's CMake package to CMake:
-
-```sh
-python3 -m pip install -r python/requirements-dev.txt
-cmake -S src -B build-python \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DANSATZEVOLVE_COMPILE_PYTHON_LIBS=ON
-cmake --build build-python --target all
-```
-
 This builds `cppAnsatzSynth`, the static C++ library, the C/Fortran interface library, and `FortranBindingsTest`.
 
 Useful CMake options include:
@@ -73,6 +63,7 @@ Useful CMake options include:
 | `ANSATZEVOLVE_OPENMP` | `ON` | Enable OpenMP; use `OFF` when unavailable |
 | `COMPLEX_MODE` | `OFF` | Enable complex-valued arithmetic |
 | `ANSATZEVOLVE_COMPILE_PYTHON_LIBS` | `OFF` | Build the Python extension |
+| `ANSATZEVOLVE_FORTRAN` | `ON` | Enable Fortran and build `FortranBindingsTest` |
 | `CMAKE_Fortran_COMPILER` | auto-detected | Fortran compiler used by the project |
 
 Specific targets can be selected via the ```--target <X>``` cmake option. Possible targets are:
@@ -84,9 +75,23 @@ PyAnsatzEvolve      # If configured with ANSATZEVOLVE_COMPILE_PYTHON_LIBS=ON
 FortranBindingsTest
 all
 ```
-Running ```--target install``` with the Python configuration installs both `PyAnsatzEvolve.so` and 
-`PyAnsatzEvolve.pyi` into the root directory of the repository. No further modules are installed in
-any other locations (eg `/usr/local/`).
+
+### Python package
+
+The `PyAnsatzEvolve` extension and its `PyAnsatzEvolve.pyi` stub are built and installed with pip from the repository root. No Fortran compiler is needed:
+
+```sh
+python3 -m pip install .      # regular install
+python3 -m pip install -e .   # editable install
+```
+
+Re-run the editable install after changing the C++ sources. CMake options can be passed with `CMAKE_ARGS`, e.g. `CMAKE_ARGS="-DCOMPLEX_MODE=ON" python3 -m pip install .`.
+
+Run the Python tests from the repository root (`pytest` is in [`python/requirements-dev.txt`](python/requirements-dev.txt)):
+
+```sh
+pytest
+```
 
 > [!IMPORTANT]
 > **Compiler compatibility**
@@ -138,7 +143,7 @@ The bundled Fortran interface smoke test can also be run directly:
 ./build/FortranBindingsTest
 ```
 
-It exercises representative energy, gradient, Hessian, and statevector calls. Compare the reported values with the reference values in [`src/test.F90`](src/test.F90). The project currently provides this executable smoke test rather than a separate CTest suite.
+It exercises representative energy, gradient, Hessian, and statevector calls. Compare the reported values with the reference values in [`src/test.F90`](src/test.F90). The C++ test suite runs with `ctest --test-dir build`.
 
 ## Documentation and support
 
@@ -168,7 +173,6 @@ AnsatzEvolve is distributed under the [Mozilla Public License 2.0](LICENSE).
 * Condense the number of libraries down while maintaining logical separation of interface and backend and avoiding multiple compilations of the same file
 * Documentation for everything
 * Documentation for how to use the standalone executable ```cppAnsatzSynth```
-* Python Interface
 * Exposing more functionality through the fortran interface
 
 * Computation on GPUs

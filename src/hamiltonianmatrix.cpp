@@ -631,6 +631,7 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(const std::vector<dat
 {
     m_isCompressed = !!comp;
     m_compressor = comp;
+    if (comp) m_linearSize = comp->getCompressedSize();
     assert(value.size() == iIndex.size() && value.size() == jIndex.size());
     std::vector<Eigen::Triplet<dataType>> triplets;
     triplets.reserve(value.size());
@@ -638,7 +639,7 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(const std::vector<dat
     uint32_t maxJ = 0;
     for (size_t it = 0; it < value.size(); it++)
     {
-        assert(iIndex[it] > 0 && jIndex[it] > 0);
+        assert(iIndex[it] >= 0 && jIndex[it] >= 0);
         uint32_t i = iIndex[it];
         uint32_t j = jIndex[it];
         if (comp)
@@ -652,8 +653,12 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(const std::vector<dat
         maxI = std::max(i,maxI);
         maxJ = std::max(j,maxJ);
     }
-    assert(maxI == maxJ);
-    m_fullyConstructedMatrix.resize(maxI+1,maxJ+1);
+    if (!comp)
+    {
+        assert(maxI == maxJ);
+        m_linearSize = maxI + 1;
+    }
+    m_fullyConstructedMatrix.resize(m_linearSize, m_linearSize);
     m_fullyConstructedMatrix.setFromTriplets(triplets.begin(),triplets.end());
     m_isFullyConstructed = true;
 

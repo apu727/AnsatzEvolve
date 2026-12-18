@@ -2,7 +2,7 @@
 -r requirements.txt
 
 pybind11[global]>=3.1.0
-setuptools
+scikit-build-core>=0.11
 
 # Test, lint, formatting, and spelling tooling.
 codespell==2.4.3

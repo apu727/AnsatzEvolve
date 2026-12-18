@@ -1,6 +1,33 @@
-# The Python code is currently a set of scripts plus a CMake-built extension,
-# rather than an installable Python package. Keep repository-wide Python tool
-# configuration here without declaring package metadata or a Python build backend.
+# The PyAnsatzEvolve extension is built from src/ with CMake via scikit-build-core:
+#   pip install .        (or: pip install -e .)
+# The scripts in python/ are not packaged; they import the installed extension.
+
+[build-system]
+requires = ["scikit-build-core>=0.11", "pybind11>=3.1.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "PyAnsatzEvolve"
+version = "1.0.0"
+description = "Fast classical computation of Quantum Ansatze"
+readme = "README.md"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+# Array results (getFinalState, getGradientComp, ...) are returned as numpy arrays.
+dependencies = ["numpy"]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.15"
+cmake.source-dir = "src"
+build.targets = ["PyAnsatzEvolve"]
+# Only the CMake-installed module and its .pyi go into the wheel.
+wheel.packages = []
+
+[tool.scikit-build.cmake.define]
+ANSATZEVOLVE_COMPILE_PYTHON_LIBS = "ON"
+ANSATZEVOLVE_FORTRAN = "OFF"
 
 [tool.pytest.ini_options]
 pythonpath = ["python"]

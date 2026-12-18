@@ -20,7 +20,7 @@ getFinalStateComplex
 getGradient_COMP
 getHessian_COMP
 ```
-See ```AnsatzSynthInferface.f90``` for documentation. See ```test.f90``` for example usage
+See ```AnsatzSynthInterface.f90``` for documentation. See ```test.F90``` for example usage
 ### C Binding
 The C API exposes the same functions as fortran. See ```AnsatzSynthInterface.cpp``` for documentation. Although this is a cpp file. ```Generated/AnsatzSynthInterface.h``` is a C header and has C linkage.
 ### C++ Binding
@@ -29,13 +29,11 @@ The C/Fortran API directly wraps this class so all functions are similar.
 ### Python Bindings
 See ```Explore.py``` for an example. They are largely one to one with the Fortran bindings. See also PyAnsatzEvolve.cpp
 
-In order to compile you must specify:
+Install the module from the repository root with pip (this configures CMake with `-DANSATZEVOLVE_COMPILE_PYTHON_LIBS=ON`):
 
-```-DCOMPILE_PYTHON_BINDINGS=ON```
+```python3 -m pip install .```
 
-when configuring. A detectable version of pybind11 is also needed. The output library is placed in the root of the repository if the install target is specified. 
-
-```cmake --build . --target install```
+or, for an editable install, ```python3 -m pip install -e .``` (re-run it after changing the C++ sources). Test with ```pytest``` from the repository root.
 
 ### cppAnsatzSynth Standalone
 The standalone executable ```cppAnsatzSynth``` works independently of the interfaces. The only external dependency is openmp but this can be removed TODO
