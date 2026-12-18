@@ -711,11 +711,18 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(
 //Lookup table to duplicate a 4 bit int to 8 bits: b3b2b1b0 -> b3b3b2b2b1b1b0b0
 static constexpr __mmask8 duplicate4bitsTo8[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F, 0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
 
-//src rows of the 8 lanes for W = 2, all loaded: rows 0..3 into srcLo and rows 4..7 into srcHi, invalid lanes need element offset 0 and get src[0]
+//Load 8 complex values (16 doubles) from the 8 element offsets in elementOffsets
+//srcLo[2*k:2*k+2] = src[elementOffsets[k]:elementOffsets[k]+2] for k in 0..3
+//srcHi[2*k:2*k+2] = src[elementOffsets[4+k]:elementOffsets[4+k]+2] for k in 0..3
+//Tree load and merge: each row is a 128 bit load, pairs of rows are merged into a ymm, pairs of ymm into a zmm
+//Every offset is loaded, make sure elementOffsets contains dereferenceable indices
 static inline void loadSrcRowsComplex(const double *src, const uint32_t *elementOffsets, __m512d &srcLo, __m512d &srcHi)
 {
+    //row(k): load 1 complex value (2 doubles) from src[elementOffsets[k]] into an xmm
     auto row = [&](int k) { return _mm_loadu_pd(src + elementOffsets[k]); };
+    //rowPair(k): merge 2 complex values, row(k) and row(k + 1), into a ymm as (row(k), row(k + 1))
     auto rowPair = [&](int k) { return _mm256_insertf128_pd(_mm256_castpd128_pd256(row(k)), row(k + 1), 1); };
+    //merge 2 ymm, rowPair(k) and rowPair(k + 2), into a zmm of 4 complex values (row(k), ..., row(k + 3))
     srcLo = _mm512_insertf64x4(_mm512_castpd256_pd512(rowPair(0)), rowPair(2), 1);
     srcHi = _mm512_insertf64x4(_mm512_castpd256_pd512(rowPair(4)), rowPair(6), 1);
 }
