@@ -67,6 +67,7 @@ class compressor
 protected:
     std::vector<int32_t> compressPerm;
     std::vector<int32_t> decompressPerm;
+
 public:
     bool compressIndex(uint32_t index, uint32_t& compressedIdx)
     {
@@ -74,13 +75,15 @@ public:
         compressedIdx = compressPerm[index];
         return compressPerm[index] >= 0;
     };
-#if defined(__AVX2__)
-    inline void compressIndex(const __m256i indexes, __m256i& compressedIdxs, __mmask8& valid) const
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+    //Looks up all 8 lanes. Out of space lanes are -1
+    inline __m256i compressIndex(const __m256i indexes) const { return _mm256_i32gather_epi32(compressPerm.data(), indexes, sizeof(int32_t)); };
+    //Decompress the 8 consecutive indexes start..start+7. Lanes not in laneMask are not read and are 0
+    inline __m256i deCompressIndexes(size_t start, __mmask8 laneMask) const
     {
-        compressedIdxs = _mm256_i32gather_epi32(compressPerm.data(),indexes,sizeof(int32_t));
-
-        valid = _mm256_cmpge_epi32_mask(compressedIdxs,_mm256_set1_epi32(0));
-    };
+        assert(start < decompressPerm.size());
+        return _mm256_maskz_loadu_epi32(laneMask, decompressPerm.data() + start);
+    }
 #endif
 
     bool deCompressIndex(uint32_t index, uint32_t& decompressedIdx)
@@ -89,28 +92,6 @@ public:
         decompressedIdx = decompressPerm[index];
         return true;
     }
-    inline bool deCompressIndex(const uint32_t (&arr)[8], uint32_t (&decompressedArr)[8])
-    {
-        assert(arr[0] < decompressPerm.size());
-        assert(arr[1] < decompressPerm.size());
-        assert(arr[2] < decompressPerm.size());
-        assert(arr[3] < decompressPerm.size());
-        assert(arr[4] < decompressPerm.size());
-        assert(arr[5] < decompressPerm.size());
-        assert(arr[6] < decompressPerm.size());
-        assert(arr[7] < decompressPerm.size());
-
-        decompressedArr[0] = decompressPerm[arr[0]];
-        decompressedArr[1] = decompressPerm[arr[1]];
-        decompressedArr[2] = decompressPerm[arr[2]];
-        decompressedArr[3] = decompressPerm[arr[3]];
-        decompressedArr[4] = decompressPerm[arr[4]];
-        decompressedArr[5] = decompressPerm[arr[5]];
-        decompressedArr[6] = decompressPerm[arr[6]];
-        decompressedArr[7] = decompressPerm[arr[7]];
-        return true;
-    }
-
     template<typename VectorType>
     static void compressVector(const vectorView<const Matrix<VectorType>,Eigen::RowMajor>& src, vectorView<Matrix<VectorType>,Eigen::RowMajor> dst,
                                std::shared_ptr<compressor> thisPtr)

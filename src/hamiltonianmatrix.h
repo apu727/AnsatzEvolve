@@ -26,7 +26,6 @@ public:
 
 private:
 
-    static constexpr size_t maxSizeForFullConstruction = 1000000000; // Doesnt fully construct if there are more qubits than this, Currently 1GB
     bool m_isFullyConstructed = false;
     Eigen::SparseMatrix<dataType, Eigen::ColMajor> m_fullyConstructedMatrix;
 
@@ -35,6 +34,12 @@ private:
     std::vector<dataType> m_vals;
     void constructFromSecQuant();
     void postProcessOperators();
+    //N x W row major block of doubles: rows are basis states, columns are vectors. A column vector must be ColMajor in Eigen (same memory)
+    template<int W>
+    using secQuantBlock = Eigen::Matrix<double, Eigen::Dynamic, W, W == 1 ? Eigen::ColMajor : Eigen::RowMajor>;
+    //dest += H src on the second quantised path, real Hamiltonians and AVX512 only. W = 1, 2 or Eigen::Dynamic. Needs at least one operator
+    template<int W>
+    void secQuantApplyKernel(const Eigen::Map<const secQuantBlock<W>> &src, Eigen::Map<secQuantBlock<W>> &dest) const;
 
     std::shared_ptr<compressor> m_compressor = nullptr;
     bool m_isCompressed = false;
@@ -42,7 +47,9 @@ private:
     HamiltonianMatrix(const HamiltonianMatrix& other);
 public:
     HamiltonianMatrix(const std::vector<dataType>& value, const std::vector<int>& iIndex, const std::vector<int>& jIndex,std::shared_ptr<compressor> comp);
-    HamiltonianMatrix(const std::string &filePath,size_t numberOfQubits,std::shared_ptr<compressor> comp);
+    HamiltonianMatrix(
+        const std::string &filePath, size_t numberOfQubits, std::shared_ptr<compressor> comp, size_t maxSizeForFullConstruction = 1000000000
+    ); // Doesnt fully construct if the size estimate exceeds maxSizeForFullConstruction
     //Expects Row Vectors and makes row vectors. We choose to accept map types to be general. Optionally a compression can be applied first. E.g. for derivatives.
     //Compressor is necessary since the Eigen types have lost this information
     void apply(const Eigen::Matrix<vectorType,-1,-1,Eigen::ColMajor> &src,
