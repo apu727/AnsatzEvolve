@@ -1,25 +1,6 @@
-/*
- * Test every public HamiltonianMatrix::apply overload on the second-quantised (on the fly) path
- * against the fully constructed (Eigen sparse) matrix built from the same integrals.
- *
- * The second-quantised path is forced with maxSizeForFullConstruction = 0.
- * The reference is computed directly as dest = src * H using the fully constructed sparse matrix.
- *
- * Coverage:
- *  - compressed (SZ and number compressors) and uncompressed (nullptr compressor)
- *  - N < 8, N not a multiple of 8, N a multiple of 8, and larger 12 qubit (H6, uncompressed) and 16 qubit (H8, compressed) systems
- *  - single vectors (W = 1 real, W = 2 when numType is complex) and matrices with R = 1, 3, 17 rows
- *  - in complex mode also a complex Hamiltonian (HamiltonianMatrix<numType, numType>, scalar path) built from the same
- *    integrals, so its elements are real but stored and applied as complex numbers
- *
- *  Tested overloads:
- *  void apply(const Eigen::Matrix<vectorType,-1,-1,ColMajor>& src, Eigen::Matrix<vectorType,-1,-1,ColMajor>& dest) const;
- *  void apply(const Eigen::Map<const Eigen::Matrix<vectorType,1,-1,RowMajor>,Aligned32>& src, Eigen::Map<...>& dest) const;
- *  void apply(const Eigen::Map<const Eigen::Matrix<vectorType,-1,-1,RowMajor>,Aligned32>& src, Eigen::Map<...>& dest,
- *             const Eigen::SparseMatrix<realNumType,RowMajor>* compress = nullptr) const;
- *  vector<vectorType> apply(const vector<vectorType>& src) const;
- *  vector<vectorType>& apply(const vector<vectorType>& src, vector<vectorType>& dest) const;
- */
+// Every HamiltonianMatrix::apply overload on the second quantised path (maxSizeForFullConstruction = 0) against the stored
+// sparse matrix built from the same integrals. Compressed and uncompressed, N below, not a multiple of and a multiple of 8,
+// single vectors and 1, 3, 17 vectors at once. In complex mode also a complex Hamiltonian (scalar path).
 #include "TestUtil.hpp"
 #include "hamiltonianmatrix.h"
 #include "logger.h"
@@ -47,7 +28,7 @@ typedef Eigen::Matrix<numType, 1, -1, Eigen::RowMajor> RowVec;
 typedef Eigen::SparseMatrix<numType, Eigen::ColMajor> SparseH;
 typedef vector<numType>::EigenVector LinalgEigenVector;
 
-struct applyTestSystem
+struct ApplyTestSystem
 {
     std::string name;
     std::string path;
@@ -55,8 +36,8 @@ struct applyTestSystem
     std::shared_ptr<compressor> comp;
 };
 
-template<typename T>
-static T randomNumberT(std::mt19937_64 &gen)
+template<typename T = numType>
+static T randomNumber(std::mt19937_64 &gen)
 {
     std::uniform_real_distribution<realNumType> dist(-1, 1);
     if constexpr (std::is_same_v<T, realNumType>)
@@ -68,11 +49,6 @@ static T randomNumberT(std::mt19937_64 &gen)
         return T(re, im);
     }
 }
-static numType randomNumber(std::mt19937_64 &gen)
-{
-    return randomNumberT<numType>(gen);
-}
-
 static RowMat randomMatrix(std::mt19937_64 &gen, long rows, long cols)
 {
     RowMat m(rows, cols);
@@ -82,16 +58,14 @@ static RowMat randomMatrix(std::mt19937_64 &gen, long rows, long cols)
     return m;
 }
 
-// max|found - expected| relative to max|expected|, non finite values in found fail
+// max|expected - found| relative to max|expected|. Infinite for a shape mismatch or non finite values in found
 template<typename A, typename B>
-static int expectClose(const A &expected, const B &found, const std::string &message)
+static realNumType relativeMaxDifference(const A &expected, const B &found)
 {
-    if (expectEqual(expected.rows(), found.rows(), "HamiltonianApplyTests", message + " rows")) return 1;
-    if (expectEqual(expected.cols(), found.cols(), "HamiltonianApplyTests", message + " cols")) return 1;
+    if (expected.rows() != found.rows() || expected.cols() != found.cols()) return std::numeric_limits<realNumType>::infinity();
+    if (!found.allFinite()) return std::numeric_limits<realNumType>::infinity();
     const realNumType scale = std::max<realNumType>(expected.cwiseAbs().maxCoeff(), 1e-300);
-    realNumType relativeError = std::numeric_limits<realNumType>::infinity();
-    if (found.allFinite()) relativeError = (expected - found).cwiseAbs().maxCoeff() / scale;
-    return expectNear(0.0, relativeError, relTol, "HamiltonianApplyTests", message);
+    return (expected - found).cwiseAbs().maxCoeff() / scale;
 }
 
 // Runs every overload of H on random input and compares with the reference src * S
@@ -112,17 +86,17 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         Eigen::Map<const RowVec, Eigen::Aligned32> srcMap(src.data(), 1, N);
         Eigen::Map<RowVec, Eigen::Aligned32> destMap(destStorage.data(), 1, N);
         H.apply(srcMap, destMap);
-        ret += expectClose(ref, destStorage, label + " apply(Map 1xN)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, destStorage), relTol, __PRETTY_FUNCTION__, label + " apply(Map 1xN)");
 
         vector<numType> srcVec(src.transpose(), comp);
         vector<numType> destVec(LinalgEigenVector::Constant(N, nan), comp);
         H.apply(srcVec, destVec);
         const LinalgEigenVector destEigen = destVec;
-        ret += expectClose(ref, destEigen.transpose(), label + " apply(vector, vector&)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, destEigen.transpose()), relTol, __PRETTY_FUNCTION__, label + " apply(vector, vector&)");
 
         vector<numType> retVec = H.apply(srcVec);
         const LinalgEigenVector retEigen = retVec;
-        ret += expectClose(ref, retEigen.transpose(), label + " apply(vector)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, retEigen.transpose()), relTol, __PRETTY_FUNCTION__, label + " apply(vector)");
     }
 
     // Matrices, rows = vectors
@@ -135,13 +109,13 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         ColMat srcC = src;
         ColMat destC = ColMat::Constant(2, 5, nan); // wrong shape on purpose, apply resizes
         H.apply(srcC, destC);
-        ret += expectClose(ref, destC, rLabel + " apply(ColMajor)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, destC), relTol, __PRETTY_FUNCTION__, rLabel + " apply(ColMajor)");
 
         RowMat destR = RowMat::Constant(R, N, nan);
         Eigen::Map<const RowMat, Eigen::Aligned32> srcMap(src.data(), R, N);
         Eigen::Map<RowMat, Eigen::Aligned32> destMap(destR.data(), R, N);
         H.apply(srcMap, destMap);
-        ret += expectClose(ref, destR, rLabel + " apply(RowMajor Map)");
+        ret += expectNear(0.0, relativeMaxDifference(ref, destR), relTol, __PRETTY_FUNCTION__, rLabel + " apply(RowMajor Map)");
 
         // With the optional left compression matrix: dest = (compress * src) * H
         const long RC = R + 2;
@@ -156,39 +130,35 @@ static int testAllOverloads(const HType &H, const SparseH &S, const std::shared_
         RowMat destRC = RowMat::Constant(RC, N, nan);
         Eigen::Map<RowMat, Eigen::Aligned32> destMapC(destRC.data(), RC, N);
         H.apply(srcMap, destMapC, &compress);
-        ret += expectClose(refC, destRC, rLabel + " apply(RowMajor Map, compress)");
+        ret += expectNear(0.0, relativeMaxDifference(refC, destRC), relTol, __PRETTY_FUNCTION__, rLabel + " apply(RowMajor Map, compress)");
     }
     return ret;
 }
 
 template<typename HType>
-static int testSystem(const applyTestSystem &sys, std::mt19937_64 &gen)
+static int testSystem(const ApplyTestSystem &sys, std::mt19937_64 &gen)
 {
     int ret = 0;
     auto t0 = std::chrono::steady_clock::now();
     HType Hfull(sys.path, sys.numberOfQubits, sys.comp);
     HType Hsq(sys.path, sys.numberOfQubits, sys.comp, 0);
-    if (!Hfull.ok() || !Hsq.ok() || !Hfull.canGetSparse() || Hsq.canGetSparse())
-    {
-        logger().printf(
-            "Test failed in \"HamiltonianApplyTests\" with message: %s did not construct as expected (full ok %d sparse %d, secQuant "
-            "ok %d sparse %d)\n",
-            sys.name.c_str(), Hfull.ok(), Hfull.canGetSparse(), Hsq.ok(), Hsq.canGetSparse()
-        );
-        return 1;
-    }
+    if (expectEqual(true, Hfull.ok() && Hfull.canGetSparse(), __PRETTY_FUNCTION__, sys.name + " full did not construct")) return 1;
+    if (expectEqual(true, Hsq.ok() && !Hsq.canGetSparse(), __PRETTY_FUNCTION__, sys.name + " secQuant did not construct")) return 1;
     SparseH S = Hfull.getSparse().template cast<numType>();
-    if (expectEqual((long) Hsq.rows(), S.rows(), "HamiltonianApplyTests", sys.name + " reference rows")) return 1;
-    if (expectEqual((long) Hsq.cols(), S.cols(), "HamiltonianApplyTests", sys.name + " reference cols")) return 1;
+    if (expectEqual(Hsq.rows(), S.rows(), __PRETTY_FUNCTION__, sys.name + " reference rows")) return 1;
+    if (expectEqual(Hsq.cols(), S.cols(), __PRETTY_FUNCTION__, sys.name + " reference cols")) return 1;
     logger().log(sys.name + " N", (size_t) S.rows());
 
     // The reference must not be trivial
-    ret += expectNear(0l, S.nonZeros(), NotComparison(std::equal_to<>()), "HamiltonianApplyTests", sys.name + " reference has no nonzeros");
+    ret += expectNear(0l, S.nonZeros(), NotComparison(std::equal_to<>()), __PRETTY_FUNCTION__, sys.name + " reference has no nonzeros");
 
     ret += testAllOverloads(Hfull, S, sys.comp, gen, sys.name + " full");
     ret += testAllOverloads(Hsq, S, sys.comp, gen, sys.name + " secQuant");
-    auto t1 = std::chrono::steady_clock::now();
-    logger().log(sys.name + " time (ms)", (double) std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
+    if constexpr (logTimings)
+    {
+        auto t1 = std::chrono::steady_clock::now();
+        logger().log(sys.name + " time (ms)", (double) std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
+    }
     return ret;
 }
 
@@ -197,7 +167,7 @@ int HamiltonianApplyTests(int argc, char **argv)
     int ret = 0;
     std::mt19937_64 gen(20251216);
 
-    std::vector<applyTestSystem> systems = {
+    std::vector<ApplyTestSystem> systems = {
         {"H4 SZ(1,0) N=4", H4Path, 8, std::make_shared<SZAndnumberOperatorCompressor>(1 << 8, 1, 0)},
         {"H4 SZ(2,2) N=36", H4Path, 8, std::make_shared<SZAndnumberOperatorCompressor>(1 << 8, 2, 2)},
         {"H4 SZ(2,1) N=24", H4Path, 8, std::make_shared<SZAndnumberOperatorCompressor>(1 << 8, 2, 1)},
@@ -211,7 +181,7 @@ int HamiltonianApplyTests(int argc, char **argv)
 #ifdef useComplex
     for (auto &sys : systems)
     {
-        applyTestSystem complexSys = sys;
+        ApplyTestSystem complexSys = sys;
         complexSys.name = "complex H " + sys.name;
         ret += testSystem<HamiltonianMatrix<numType, numType>>(complexSys, gen);
     }
