@@ -29,10 +29,10 @@ jobs:
       fail-fast: false
 
       matrix:
+        # Release only on Ubuntu, where ctest runs, see exclude below
         build_type:
-#Disable release build while there are no tests. If it builds in debug it will build in release
           - Debug
-#          - Release
+          - Release
         # Builds with everything on cover the off paths well enough, plus one
         # real mode build below. macOS usually has no OpenMP, so it builds without.
         complex:
@@ -41,7 +41,8 @@ jobs:
           - "ON"
         compiler:
           # Ubuntu: GNU C++ + GNU Fortran
-          - name: GNU
+          - &gnuUbuntu
+            name: GNU
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
@@ -57,7 +58,8 @@ jobs:
             openmp: "ON"
 
           # macOS: GNU C++ + GNU Fortran
-          - name: GNU
+          - &gnuMacos
+            name: GNU
             os: macos-15
             cc: gcc-14
             cxx: g++-14
@@ -65,25 +67,30 @@ jobs:
             openmp: "OFF"
 
           # macOS: Apple Clang from Xcode + GNU Fortran
-          - name: AppleClang
+          - &appleClangMacos
+            name: AppleClang
             os: macos-15
             cc: /usr/bin/clang
             cxx: /usr/bin/clang++
             fc: gfortran-14
             openmp: "OFF"
 
+        exclude:
+          - build_type: Release
+            compiler: *gnuMacos
+          - build_type: Release
+            compiler: *appleClangMacos
+
         include:
           # Ubuntu: GNU in real mode, so the non complex code paths still build
           - build_type: Debug
             complex: "OFF"
             python: "ON"
-            compiler:
-              name: GNU
-              os: ubuntu-24.04
-              cc: gcc-14
-              cxx: g++-14
-              fc: gfortran-14
-              openmp: "ON"
+            compiler: *gnuUbuntu
+          - build_type: Release
+            complex: "OFF"
+            python: "ON"
+            compiler: *gnuUbuntu
 
     runs-on: ${{ matrix.compiler.os }}
 
@@ -155,8 +162,10 @@ jobs:
 
       - name: Test Fortran bindings
         run: ./build/FortranBindingsTest
-      # For future reference
-      #   run: ctest --test-dir build --output-on-failure
+
+      - name: Run C++ tests
+        if: runner.os == 'Linux'
+        run: ctest --test-dir build --output-on-failure
 
       - name: Install and test Python package
         if: matrix.python == 'ON'
