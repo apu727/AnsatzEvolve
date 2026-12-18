@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
 
       matrix:
-        # Release only on Ubuntu, where ctest runs, see exclude below
+        # Release only on Ubuntu, see exclude below
         build_type:
           - Debug
           - Release
@@ -164,7 +164,6 @@ jobs:
         run: ./build/FortranBindingsTest
 
       - name: Run C++ tests
-        if: runner.os == 'Linux'
         run: ctest --test-dir build --output-on-failure
 
       - name: Install and test Python package
