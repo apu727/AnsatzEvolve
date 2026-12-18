@@ -1,5 +1,5 @@
 # Benchmarks
-The following benchmarks were performed on an AMD Ryzen 9 9950X3D (AVX-512) running 16 threads (16 cores available in a container), built in Release with GCC 15.2 and `-march=native`. The source data used is available in the ```Hams/*``` directory.
+The following benchmarks were performed on an AMD Ryzen 9 9950X3D (AVX-512) running 16 threads, built in Release with GCC 15.2 and `-march=native`. The source data used is available in the ```Hams/*``` directory.
 The input files were generated with ```HamGen.py``` and ```makeOperators.py```. 
 The command line to run the benchmarks is: ```./cppAnsatzSynth filepath ./Hams/H4/L1/H4 optimise writeproperties```
 
@@ -7,7 +7,6 @@ Note that exact energies and number of iterations will depend on the machine. Th
 Results are repeatable between runs however. Observed variation 14th decimal place between runs.
 
 Each iteration consists of a full hessian evaluation along with backtracking. Approximate times are shown as each step requires a slightly different time due to backtracking.
-The time per iteration is the median of the `Time (ms)` values printed by `optimise` for each iteration; where repeated runs differed noticeably, the range of the per-run medians is shown. The evaluation counts are the final `Energy Evals` and `Hess Evals` values printed by `optimise`, the minimum is the `Elec. Energy` of the optimised path from `writeproperties`, and the Full CI energy is the lowest eigenvalue printed by `writeproperties` (dense diagonalisation, printed to 10 significant figures, below 5000 states; power iteration below 100000 states; not computed above that). Systems up to H10 have the Hamiltonian fully constructed as a sparse matrix, H12 and above apply it on the fly (second quantised).
 
 | System  |  Time per Iteration | Number of Hessian evaluations | Number of Energy Evaluations | Number of operators |Minima Found| Full CI Energy |
 |---|---|---|---|---|---|---|
@@ -22,9 +21,8 @@ The time per iteration is the median of the `Time (ms)` values printed by `optim
 |H12 L1| 1.8s-2.1s | 97 | 241 |55| -11.47368113870398| |
 |H12 L5| 15s | 431 | 1902 |275| -11.81742761855528 | |
 
-H14 was not run on this machine: an H14 L1 iteration takes 80s-100s, so a full optimisation would take several hours.
 
-Since one does not always want a full hessian. The time for an evolution of the statevector and also calculation of the gradient are listed below. These are the medians of the `FusedEvolve Time taken` and `DerivTimeTaken (ms)` values logged during the run above (requires `LOGTIMINGS` in `globals.h`; the logging itself makes no measurable difference to the time per iteration).
+Since one does not always want a full hessian. The time for an evolution of the statevector and also calculation of the gradient are listed below. 
 
 | System  |  Time for statevector evolution | Time for Gradient |
 |---|---|---|
