@@ -33,6 +33,20 @@
 #    define popcount(i) __builtin_popcount(i)
 #  endif
 #endif
+//This Could be AVX2 but we only use it in AVX512 code currently
+#if defined(__AVX512F__) && defined(__AVX512VL__) && !defined(__AVX512VPOPCNTDQ__)
+inline __m256i explicitPopcountAVX2(__m256i i)
+{
+#warning USING EXPLICITPOPCOUNTAVX2
+    //Adapted from Magic code that compiles to popcnt https://stackoverflow.com/questions/109023/count-the-number-of-set-bits-in-a-32-bit-integer
+    i = _mm256_sub_epi32(i, (_mm256_and_si256(_mm256_srli_epi32(i, (1)), _mm256_set1_epi32(0x55555555)))); // add pairs of bits
+    i = _mm256_and_si256(i, _mm256_set1_epi32(0x33333333)) + _mm256_and_si256(_mm256_srli_epi32(i, (2)), _mm256_set1_epi32(0x33333333)); // quads
+    i = _mm256_and_si256(_mm256_add_epi32(i, _mm256_srli_epi32(i, (4))), _mm256_set1_epi32(0x0F0F0F0F)); // groups of 8
+    i = _mm256_mullo_epi32(i, _mm256_set1_epi32(0x01010101));                                            // horizontal sum of bytes
+    return _mm256_srli_epi32(i, (24));                                                                   // return just that top byte
+}
+#endif
+
 #ifndef popcount
 #    define popcount(i) explicitPopcount(i)
 //popcount for machines without it
@@ -401,7 +415,7 @@ public:
     typedef Eigen::Vector<dataType,Eigen::Dynamic> EigenVector;
     vector():vector(0){}
     vector(int size):Matrix<dataType>(1,size){}
-    vector(const EigenVector& vec);
+    vector(const EigenVector &vec, std::shared_ptr<compressor> comp = nullptr);
     vector(const std::vector<dataType>& data);
 
     vector(const Matrix<dataType>& other) = delete;

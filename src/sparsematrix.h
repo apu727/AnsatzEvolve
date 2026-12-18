@@ -65,8 +65,9 @@ public:
 class compressor
 {
 protected:
-    std::vector<int64_t> compressPerm;
-    std::vector<int64_t> decompressPerm;
+    std::vector<int32_t> compressPerm;
+    std::vector<int32_t> decompressPerm;
+
 public:
     bool compressIndex(uint32_t index, uint32_t& compressedIdx)
     {
@@ -74,6 +75,17 @@ public:
         compressedIdx = compressPerm[index];
         return compressPerm[index] >= 0;
     };
+#if defined(__AVX512F__) && defined(__AVX512VL__)
+    //Looks up all 8 lanes. Out of space lanes are -1
+    inline __m256i compressIndex(const __m256i indexes) const { return _mm256_i32gather_epi32(compressPerm.data(), indexes, sizeof(int32_t)); };
+    //Decompress the 8 consecutive indexes start..start+7. Lanes not in laneMask are not read and are 0
+    inline __m256i deCompressIndexes(size_t start, __mmask8 laneMask) const
+    {
+        assert(start < decompressPerm.size());
+        return _mm256_maskz_loadu_epi32(laneMask, decompressPerm.data() + start);
+    }
+#endif
+
     bool deCompressIndex(uint32_t index, uint32_t& decompressedIdx)
     {
         assert(index < decompressPerm.size());

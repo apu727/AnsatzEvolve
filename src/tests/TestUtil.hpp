@@ -1,5 +1,8 @@
 #include "logger.h"
+#include <Eigen/Core>
+#include <algorithm>
 #include <functional>
+#include <limits>
 #include <string>
 template<typename valType1, typename valType2>
 struct DefaultTestComparisons
@@ -100,4 +103,17 @@ template<typename valType1, typename valType2, size_t N>
 inline int expectEqual(const valType1 &val, const valType2 &found, const char (&funcName)[N], std::string message)
 {
     return expectNear(val, found, std::equal_to<>(), funcName, message);
+}
+
+// max|expected - found| relative to max|expected|. Infinite for a shape mismatch or non finite values in found
+template<typename ExpectedType, typename FoundType>
+inline typename Eigen::NumTraits<typename ExpectedType::Scalar>::Real relativeMaxDifference(
+    const Eigen::MatrixBase<ExpectedType> &expected, const Eigen::MatrixBase<FoundType> &found
+)
+{
+    using RealType = typename Eigen::NumTraits<typename ExpectedType::Scalar>::Real;
+    if (expected.rows() != found.rows() || expected.cols() != found.cols()) return std::numeric_limits<RealType>::infinity();
+    if (!found.allFinite()) return std::numeric_limits<RealType>::infinity();
+    const RealType scale = std::max(expected.cwiseAbs().maxCoeff(), std::numeric_limits<RealType>::min());
+    return (expected - found).cwiseAbs().maxCoeff() / scale;
 }
