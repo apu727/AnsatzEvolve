@@ -711,6 +711,15 @@ HamiltonianMatrix<dataType, vectorType>::HamiltonianMatrix(
 //Lookup table to duplicate a 4 bit int to 8 bits: b3b2b1b0 -> b3b3b2b2b1b1b0b0
 static constexpr __mmask8 duplicate4bitsTo8[16] = {0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F, 0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF};
 
+//src rows of the 8 lanes for W = 2, all loaded: rows 0..3 into srcLo and rows 4..7 into srcHi, invalid lanes need element offset 0 and get src[0]
+static inline void loadSrcRowsComplex(const double *src, const uint32_t *elementOffsets, __m512d &srcLo, __m512d &srcHi)
+{
+    auto row = [&](int k) { return _mm_loadu_pd(src + elementOffsets[k]); };
+    auto rowPair = [&](int k) { return _mm256_insertf128_pd(_mm256_castpd128_pd256(row(k)), row(k + 1), 1); };
+    srcLo = _mm512_insertf64x4(_mm512_castpd256_pd512(rowPair(0)), rowPair(2), 1);
+    srcHi = _mm512_insertf64x4(_mm512_castpd256_pd512(rowPair(4)), rowPair(6), 1);
+}
+
 //dest[0:width] += value * src[0:width]
 static inline void avx512Axpy(double *dest, const double *src, double value, long width)
 {
@@ -859,17 +868,6 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                     }
                     else if constexpr (W == 2)
                     {
-                        //Element offsets 2i and 2i+1 can exceed 2^31, gathers use signed indices, so use 64 bit indices
-                        const __m512i is64 = _mm512_cvtepu32_epi64(is);
-                        const __m512i reIm = _mm512_setr_epi64(0, 1, 0, 1, 0, 1, 0, 1);
-                        //(i0,i0,i1,i1,i2,i2,i3,i3) -> (2i0, 2i0+1, ...) and the same for lanes 4..7
-                        //Scalar equivalent:
-                        //for (int l = 0; l < 8; l++) offsLo[l] = 2 * is[l / 2] + (l % 2);
-                        //for (int l = 0; l < 8; l++) offsHi[l] = 2 * is[4 + l / 2] + (l % 2);
-                        const __m512i offsLo
-                            = _mm512_or_si512(_mm512_slli_epi64(_mm512_permutexvar_epi64(_mm512_setr_epi64(0, 0, 1, 1, 2, 2, 3, 3), is64), 1), reIm);
-                        const __m512i offsHi
-                            = _mm512_or_si512(_mm512_slli_epi64(_mm512_permutexvar_epi64(_mm512_setr_epi64(4, 4, 5, 5, 6, 6, 7, 7), is64), 1), reIm);
                         //validLo/Hi and signsLo/Hi: valid and signs with 2 bits per row, for rows j..j+3 and j+4..j+7
                         const __mmask8 validLo = duplicate4bitsTo8[valid & 0xF];
                         const __mmask8 validHi = duplicate4bitsTo8[valid >> 4];
@@ -878,8 +876,12 @@ void HamiltonianMatrix<dataType, vectorType>::secQuantApplyKernel(
                         const __m512d vs = _mm512_set1_pd(*valIt);
                         const __m512d vsLo = _mm512_mask_xor_pd(vs, signsLo, vs, negZero);
                         const __m512d vsHi = _mm512_mask_xor_pd(vs, signsHi, vs, negZero);
-                        const __m512d srcLo = _mm512_mask_i64gather_pd(negZero, validLo, offsLo, srcPtr, sizeof(double));
-                        const __m512d srcHi = _mm512_mask_i64gather_pd(negZero, validHi, offsHi, srcPtr, sizeof(double));
+                        //Element offsets 2i of the src rows. Invalid lanes get offset 0 so their unmasked loads read src[0]
+                        alignas(32) uint32_t elementOffsets[8];
+                        _mm256_store_si256(reinterpret_cast<__m256i *>(elementOffsets), _mm256_maskz_slli_epi32(valid, is, 1));
+                        __m512d srcLo;
+                        __m512d srcHi;
+                        loadSrcRowsComplex(srcPtr, elementOffsets, srcLo, srcHi);
                         //accumulate valid lanes
                         destVec = _mm512_mask3_fmadd_pd(srcLo, vsLo, destVec, validLo);
                         destVecHi = _mm512_mask3_fmadd_pd(srcHi, vsHi, destVecHi, validHi);
