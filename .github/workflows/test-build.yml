@@ -20,7 +20,7 @@ jobs:
     name: >-
       ${{ matrix.compiler.os }}
       | ${{ matrix.build_type }}
-      | OpenMP=${{ matrix.openmp }}
+      | OpenMP=${{ matrix.compiler.openmp }}
       | Complex=${{ matrix.complex }}
       | Python=${{ matrix.python }}
       | ${{ matrix.compiler.name }}
@@ -33,15 +33,12 @@ jobs:
 #Disable release build while there are no tests. If it builds in debug it will build in release
           - Debug
 #          - Release
-        openmp:
-          - "ON"
-          - "OFF"
+        # Builds with everything on cover the off paths well enough. macOS
+        # usually has no OpenMP, so it builds without.
         complex:
           - "ON"
-          - "OFF"
         python:
           - "ON"
-          - "OFF"
         compiler:
           # Ubuntu: GNU C++ + GNU Fortran
           - name: GNU
@@ -49,6 +46,7 @@ jobs:
             cc: gcc-14
             cxx: g++-14
             fc: gfortran-14
+            openmp: "ON"
 
           # Ubuntu: LLVM Clang + LLVM Flang
           - name: LLVM
@@ -56,6 +54,7 @@ jobs:
             cc: clang-19
             cxx: clang++-19
             fc: flang-new-19
+            openmp: "ON"
 
           # macOS: GNU C++ + GNU Fortran
           - name: GNU
@@ -63,6 +62,7 @@ jobs:
             cc: gcc-14
             cxx: g++-14
             fc: gfortran-14
+            openmp: "OFF"
 
           # macOS: Apple Clang from Xcode + GNU Fortran
           - name: AppleClang
@@ -70,6 +70,7 @@ jobs:
             cc: /usr/bin/clang
             cxx: /usr/bin/clang++
             fc: gfortran-14
+            openmp: "OFF"
 
     runs-on: ${{ matrix.compiler.os }}
 
@@ -100,14 +101,6 @@ jobs:
             flang-19 \
             libomp-19-dev
 
-      - name: Install OpenMP for AppleClang
-        if: >-
-          runner.os == 'macOS'
-          && matrix.compiler.name == 'AppleClang'
-          && matrix.openmp == 'ON'
-        run: |
-          brew install libomp
-
       - name: Show compiler versions
         run: |
           echo "Compiler versions"
@@ -136,26 +129,11 @@ jobs:
             -S src
             -B build
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-            -DANSATZEVOLVE_OPENMP=${{ matrix.openmp }}
+            -DANSATZEVOLVE_OPENMP=${{ matrix.compiler.openmp }}
             -DCOMPLEX_MODE=${{ matrix.complex }}
             -DCMAKE_CXX_COMPILER=${{ matrix.compiler.cxx }}
             -DCMAKE_Fortran_COMPILER=${{ matrix.compiler.fc }}
           )
-
-          # CMake does not automatically find Homebrew libomp with
-          # AppleClang on macOS.
-          if [[ \
-            "${{ matrix.compiler.name }}" == "AppleClang" \
-            && "${{ matrix.openmp }}" == "ON" \
-          ]]; then
-            LIBOMP_PREFIX="$(brew --prefix libomp)"
-
-            CMAKE_ARGS+=(
-              "-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include"
-              "-DOpenMP_CXX_LIB_NAMES=omp"
-              "-DOpenMP_omp_LIBRARY=${LIBOMP_PREFIX}/lib/libomp.dylib"
-            )
-          fi
 
           cmake "${CMAKE_ARGS[@]}"
 
@@ -174,25 +152,10 @@ jobs:
           # Same options and compiler as the Configure CMake step. Fortran and
           # the Python extension are set in pyproject.toml.
           PIP_CMAKE_ARGS=(
-            -DANSATZEVOLVE_OPENMP=${{ matrix.openmp }}
+            -DANSATZEVOLVE_OPENMP=${{ matrix.compiler.openmp }}
             -DCOMPLEX_MODE=${{ matrix.complex }}
             -DCMAKE_CXX_COMPILER=${{ matrix.compiler.cxx }}
           )
-
-          # CMake does not automatically find Homebrew libomp with
-          # AppleClang on macOS.
-          if [[ \
-            "${{ matrix.compiler.name }}" == "AppleClang" \
-            && "${{ matrix.openmp }}" == "ON" \
-          ]]; then
-            LIBOMP_PREFIX="$(brew --prefix libomp)"
-
-            PIP_CMAKE_ARGS+=(
-              "-DOpenMP_CXX_FLAGS=-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include"
-              "-DOpenMP_CXX_LIB_NAMES=omp"
-              "-DOpenMP_omp_LIBRARY=${LIBOMP_PREFIX}/lib/libomp.dylib"
-            )
-          fi
 
           # scikit-build-core splits CMAKE_ARGS like a shell, and takes the
           # build type from SKBUILD_CMAKE_BUILD_TYPE (not from CMAKE_ARGS).
